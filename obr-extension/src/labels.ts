@@ -1,4 +1,5 @@
 import type { SummaryCondition } from './summary.ts';
+import { conditionName } from './conditions.ts';
 
 // Condition labels (decisions.md "Condition labels in token-labels' stack"). Each condition on a linked hero is
 // a shared Owlbear Label attached to the token, made to look and stack like the labels from Seamus Finlayson's
@@ -65,20 +66,32 @@ export const readTag = (value: unknown): LabelTag | null => {
 	return (typeof tag.tokenId === 'string') && (typeof tag.conditionId === 'string') ? { tokenId: tag.tokenId, conditionId: tag.conditionId } : null;
 };
 
-// Draw Steel's conditions, with a colour each, for the Conditions modal's swatches
+// A colour for each condition with a chip (condition-ui.ts), as Tailwind's 600 shades: the hues Draw Steel Tools
+// tints its fields with. The token labels themselves aren't coloured.
 const COLORS: Record<string, string> = {
-	Bleeding: '#b3261e',
-	Dazed: '#7e57c2',
-	Frightened: '#6a1b9a',
-	Grabbed: '#ef6c00',
-	Prone: '#5d4037',
-	Restrained: '#c62828',
-	Slowed: '#1565c0',
-	Taunted: '#d81b60',
-	Weakened: '#455a64'
+	Bleeding: '#dc2626',
+	Dazed: '#7c3aed',
+	Frightened: '#9333ea',
+	Grabbed: '#d97706',
+	Prone: '#78716c',
+	Restrained: '#e11d48',
+	Slowed: '#0284c7',
+	Taunted: '#db2777',
+	Weakened: '#64748b',
+	Judged: '#ca8a04',
+	Marked: '#0891b2',
+	Surprised: '#65a30d'
 };
 
-export const conditionColor = (type: string) => COLORS[type] ?? '#37474f';
+// By chip: a standard condition's type, or a quick condition's name. Anything else is Draw Steel Tools' grey.
+export const conditionColor = (chip: string) => COLORS[chip] ?? '#6a708d';
+
+// A condition's colour: its chip's, if it's on one
+export const colorOf = (condition: SummaryCondition) => {
+	const name = conditionName(condition);
+	const chip = Object.keys(COLORS).find(key => key.toLowerCase() === name.toLowerCase());
+	return conditionColor(chip ?? condition.type);
+};
 
 const MAX_TEXT = 24;
 
@@ -88,10 +101,10 @@ const ENDS: Record<string, string> = {
 	'Save ends': 'SE'
 };
 
-// A condition's text, such as "Bleeding (EoT)"; custom and quick conditions show their own name
+// A condition's text, such as "Bleeding (EoT)"; custom and quick conditions show their own name, as Forge Steel
+// names them
 export const conditionLabel = (condition: SummaryCondition) => {
-	const custom = (condition.type === 'Custom Condition') || (condition.type === 'Quick Condition') || !condition.type;
-	const name = (custom ? condition.text.trim() : condition.type) || 'Condition';
+	const name = conditionName(condition) || (condition.type === 'Custom Condition' ? 'Custom Condition' : 'Condition');
 	const ends = ENDS[condition.ends];
 	const text = ends ? `${name} (${ends})` : name;
 	return text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT - 1)}…` : text;

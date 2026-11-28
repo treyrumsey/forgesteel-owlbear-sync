@@ -14,7 +14,7 @@ The Owlbear Rodeo companion extension for Sync Steel (report §4.7). It shows ea
 | Page | Runs | Does |
 |---|---|---|
 | `background.html` (`src/background.ts`) | on every client in the room, all the time | Follows the room's connection, keeps every hero's summary from the api's hub, writes tokens and their condition labels (the elected writer only), sends token edits (the editing player's client only), makes condition changes for the other pages, and adds the token menus: the GM's **Link to hero** and **Unlink from hero**, and everyone's **Conditions** panel |
-| `conditions-embed.html` (`src/conditions-embed.ts`) | embedded in the token menu of any selection of characters | The **Conditions** panel: the Ends switch and a chip for each of Draw Steel's nine conditions, filled, half filled or empty across the selection. A click toggles it for every selected token. **⋯** opens the popover on its Conditions tab |
+| `conditions-embed.html` (`src/conditions-embed.ts`) | embedded in the token menu of any selection of characters | The **Conditions** panel: the Ends switch and a chip for each of Draw Steel's nine conditions, plus Judged, Marked and Surprised (quick conditions that always last until removed). Each chip is filled, half filled or empty across the selection. A click toggles it for every selected token. **⋯** opens the popover on its Conditions tab |
 | `index.html` (`src/popover.ts`, `src/conditions-tab.ts`) | the toolbar popover | Two tabs. **Conditions:** with tokens selected, the same chips, a custom condition, and each token's conditions to remove one by one; with none, every token in the scene with conditions, and **Clear End of turn**. **Sync Steel:** status, and the GM's **Connect** box |
 | `picker.html` (`src/picker.ts`) | a modal from **Link to hero** | Lists the room's heroes (name matches first) and links the token |
 
@@ -22,7 +22,7 @@ The Owlbear Rodeo companion extension for Sync Steel (report §4.7). It shows ea
 - The panel and the tab send `conditions.apply { tokenIds, op }`. The background page answers `conditions.done` once every change is made.
 - A **linked** token's conditions are its hero's. The change goes to the hub as one patch per **hero**, even when several of its tokens are selected. The token and its labels update once the server's summary comes back.
 - **Any other** token keeps its own, under `CONDITIONS_KEY`. It's written straight away, and works without a connection to Sync Steel.
-- Pages share `src/condition-ui.ts` (the selection, chips, Ends switch, a token's conditions) and `src/theme.ts` (Owlbear's light or dark theme).
+- Pages share `src/condition-ui.ts` (the selection, chips, Ends switch, a token's conditions) and `src/theme.ts` (Owlbear's light or dark theme). `src/style.css` copies Draw Steel Tools' look: its mirage greys, borderless 30% fills, pill buttons, and Roboto (bundled). It sets no `color-scheme`, so the frames stay transparent on Owlbear's surfaces.
 
 The pages talk over a `LOCAL` broadcast (`src/messages.ts`).
 

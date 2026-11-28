@@ -18,6 +18,7 @@
 		"uuid": "^14.0.3"
 	},
 	"dependencies": {
+		"@fontsource/roboto": "^5.3.0",
 		"@owlbear-rodeo/sdk": "^3.1.0"
 	},
 	"devDependencies": {

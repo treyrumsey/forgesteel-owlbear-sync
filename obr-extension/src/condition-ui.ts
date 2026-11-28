@@ -1,6 +1,6 @@
-import { type ChipState, type ConditionOp, type ConditionToken, STANDARD_TYPES, chipStates, conditionToken } from './condition-ops.ts';
+import { CHIPS, type ChipState, type ConditionOp, type ConditionToken, chipStates, conditionToken, isQuickChip } from './condition-ops.ts';
 import OBR, { type Item } from '@owlbear-rodeo/sdk';
-import { conditionColor, conditionLabel } from './labels.ts';
+import { colorOf, conditionColor, conditionLabel } from './labels.ts';
 import { CONDITION_ENDS } from './conditions.ts';
 import { LOCAL_CHANNEL } from './keys.ts';
 import type { LocalMessage } from './messages.ts';
@@ -132,20 +132,22 @@ export const endsSwitch = () => {
 
 const STATE_TEXT: Record<ChipState, string> = { all: 'on every selected token', some: 'on some selected tokens', none: 'not on any selected token' };
 
-// One chip per Draw Steel condition: filled when every token has it, half filled when some do. A click toggles
-// it for the whole selection (condition-ops.ts planApply). Pending chips wait for the change to land.
+// One chip per Draw Steel condition, then the quick ones (Judged, Marked, Surprised): filled when every token has
+// it, half filled when some do. A click toggles it for the whole selection (condition-ops.ts planApply). Pending
+// chips wait for the change to land.
 export const chipGrid = (tokens: ConditionToken[], pending: Set<string>, toggle: (type: string) => void) => {
 	const grid = document.createElement('div');
 	grid.className = 'chips';
 	const states = chipStates(tokens);
-	grid.replaceChildren(...STANDARD_TYPES.map(type => {
+	grid.replaceChildren(...CHIPS.map(type => {
 		const state = states.get(type) ?? 'none';
 		const chip = document.createElement('button');
 		chip.type = 'button';
 		chip.className = `chip ${state}${pending.has(type) ? ' pending' : ''}`;
 		chip.style.setProperty('--condition', conditionColor(type));
 		chip.textContent = type;
-		chip.title = `${type}: ${STATE_TEXT[state]}. Click to ${state === 'all' ? 'remove it from' : 'add it to'} ${tokens.length === 1 ? 'the token' : 'every selected token'}.`;
+		const lasts = isQuickChip(type) ? ' Always lasts until removed.' : '';
+		chip.title = `${type}: ${STATE_TEXT[state]}. Click to ${state === 'all' ? 'remove it from' : 'add it to'} ${tokens.length === 1 ? 'the token' : 'every selected token'}.${lasts}`;
 		chip.setAttribute('aria-pressed', state === 'all' ? 'true' : (state === 'some' ? 'mixed' : 'false'));
 		chip.disabled = tokens.length === 0;
 		chip.addEventListener('click', () => toggle(type));
@@ -184,7 +186,7 @@ export const tokenRow = (token: ConditionToken, remove: (conditionId: string) =>
 		: token.conditions.map(condition => {
 			const pill = document.createElement('li');
 			pill.className = 'pill';
-			pill.style.setProperty('--condition', conditionColor(condition.type));
+			pill.style.setProperty('--condition', colorOf(condition));
 			const text = document.createElement('span');
 			text.textContent = conditionLabel(condition);
 			const button = document.createElement('button');

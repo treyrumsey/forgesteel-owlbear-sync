@@ -78,7 +78,7 @@ The **Sync Steel** Owlbear extension shows each hero's stamina, recoveries, surg
 - **Conditions** show as small labels at the token's top-left, such as "Bleeding (EoT)".
   - They look and stack like the **Token Labels** extension's, so labels you add with Token Labels sit in the same stack.
   - Players don't see them on tokens you've hidden.
-  - **To add or remove one:** right-click the token. The **Conditions** panel in its menu has a chip for each of Draw Steel's nine conditions: click one to add it, click a filled one to remove it. Pick **EoT**, **SE** or **Until removed** above the chips first; your last choice is remembered.
+  - **To add or remove one:** right-click the token. The **Conditions** panel in its menu has a chip for each of Draw Steel's nine conditions, then **Judged**, **Marked** and **Surprised**. Click one to add it, and click a filled one to remove it. Pick **EoT**, **SE** or **Until removed** above the chips first; your last choice is remembered. Judged, Marked and Surprised always last until removed.
   - **Several tokens at once:** select them all (drag a box, or Shift-click), then right-click one. A chip is filled when every selected token has that condition, and half filled when only some do. Clicking a half-filled chip adds it to the rest.
   - **Any token, linked or not:** monsters and other unlinked tokens keep conditions of their own on the token. A linked token's conditions are the hero's, so changing them changes Forge Steel.
   - **Custom conditions, and removing just one:** click **⋯** in the panel, or open the **Sync Steel** button in the toolbar. Its **Conditions** tab lists each selected token's conditions with an ✕ each, and has a box for a custom condition.
