@@ -30,3 +30,21 @@ export const newCondition = (type: string, ends: string, text: string, id: strin
 	}
 	return { ok: true, condition: { id: id, type: type, text: trimmed, ends: ends } };
 };
+
+// A condition's name, as Forge Steel names it (ConditionLogic.getName): a quick condition's text; a custom
+// condition's leading bold text (the header Forge Steel writes for an encounter condition, such as
+// "**Hexed** *(Ajax)*"), or its whole text if that's one short line; otherwise the type. Empty if it has none.
+export const conditionName = (condition: SummaryCondition) => {
+	const text = condition.text.trim();
+	if (condition.type === 'Quick Condition') {
+		return text;
+	}
+	if ((condition.type === 'Custom Condition') || !condition.type) {
+		const header = text.match(/^\*\*([^*\n]+)\*\*/);
+		if (header) {
+			return header[1].trim();
+		}
+		return text && !text.includes('\n') && (text.length <= 40) ? text : '';
+	}
+	return condition.type;
+};

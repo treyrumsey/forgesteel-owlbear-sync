@@ -2,6 +2,33 @@
 
 Decisions that change or refine the [research report](./forgesteel-owlbear-sync-report.md), newest first. Each says what was decided, why, and what it replaced. Setup and current state are in [SETUP.md](./SETUP.md).
 
+## Conditions UI: Draw Steel Tools' look, and Judged, Marked and Surprised (28 Nov 2026)
+
+Seen in a real Owlbear room, the new Conditions panel and popover had two problems.
+- **They looked out of place.**
+  - Both frames came out opaque black on Owlbear's navy menu and popover. The cause was `color-scheme: dark` in `style.css`: a frame whose color-scheme differs from its parent's gets an opaque backdrop. Draw Steel Tools never sets it, so its frames stay transparent.
+  - The chips were outlined in saturated colours.
+  - The font fell back to the system's, because Roboto was named but never loaded.
+- **The Censor's Judged and the Tactician's Marked were missing.** Both last until removed.
+
+**Decision: copy Draw Steel Tools' look** (github.com/SeamusFinlayson/draw-steel-tools-2, `src/index.css` and `components/ui`).
+- No `color-scheme`, and transparent pages. The picker modal paints Owlbear's paper colour itself.
+- Its "mirage" greys, with fills at 30% and no borders.
+- Pill buttons whose corners tighten when pressed. In the Ends switch, the chosen item is an inverted pill.
+- Roboto, bundled from `@fontsource/roboto` rather than fetched from Google.
+- **Chips:** a faint wash of the condition's colour when off. The colour at 45% (Draw Steel Tools tints fields at 30%; a little stronger so on reads clearly from off) when every selected token has it, over the left half when some do. The colours are Tailwind's 600 shades, which Draw Steel Tools tints from. A coloured dot didn't fit "Frightened" and "Restrained" in a menu about 215 px wide.
+- The panel is now **190 px** tall (it was 136).
+
+**Decision: a fixed list of three quick chips (the user's choice), Judged, Marked and Surprised.**
+- They come after the nine standard chips.
+- Each is stored as Forge Steel's own Add Condition menu stores Surprised: `{ type: 'Quick Condition', text: 'Judged', ends: 'Until removed' }`. Forge Steel names it by its text, and the server already accepts it, so nothing changed outside the extension.
+- They always last until removed, whatever the Ends switch says.
+- A chip counts a condition by name, so a custom condition typed "judged" by hand counts too (`condition-ops.ts` `onChip`).
+- Applying one to a new target doesn't take it off the old one, because a higher-level hero may have more than one. The token label reads just "Judged".
+- **Rejected:** offering each hero's own conditions (Forge Steel's `ConditionExtractionLogic.getConditionsForHero`, which gives "Judged · Aria" with the rules). It's richer, but it needs the summary to carry them and the panel's height to vary.
+
+Custom conditions are now named as Forge Steel names them (`conditions.ts` `conditionName`): the leading bold header, or the whole text if it's one short line. One that Forge Steel made from an encounter condition (`**Hexed** *(Ajax)*` and its rules) used to show raw markdown on its label and pill.
+
 ## Conditions UI: in-menu chips and an overview (28 Nov 2026)
 
 The Conditions modal needed 6+ clicks for one condition and worked on one linked token at a time. Monsters had no conditions at all; the table added them by hand with token-labels.
@@ -24,7 +51,7 @@ Four approaches were weighed:
 - **What it holds:** an Ends switch (EoT / SE / Until removed, remembered per device, Save ends by default) and a chip for each of Draw Steel's nine conditions.
 - **Chip states:** filled when every selected token has the condition, half filled when some do.
 - **What a click does:** on a filled chip, removes every instance of that condition from every selected token. Otherwise, adds it to the tokens without it (`condition-ops.ts` `planApply`).
-- **Fixed height (136 px):** Owlbear can't resize an embed as it opens. The panel fits a control row and three rows of chips in a menu about 240 px wide.
+- **Fixed height (136 px, later 190):** Owlbear can't resize an embed as it opens. The panel fits a control row and three rows of chips in a menu about 240 px wide.
 - **Theme:** the theme mode goes in the embed's address, and the menu is recreated when the theme changes, as Draw Steel Tools does.
 - **Custom conditions and single removals** didn't fit the fixed height. The panel's **⋯** opens the popover instead.
 

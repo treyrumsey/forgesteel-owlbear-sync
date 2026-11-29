@@ -47,6 +47,12 @@ describe('the token-labels stack', () => {
 		expect(conditionLabel(slowed)).toBe('Slowed');
 		expect(conditionLabel(condition('c4', 'Custom Condition', 'Until removed', ' Hexed '))).toBe('Hexed');
 		expect(conditionLabel(condition('c5', 'Quick Condition', 'End of turn', 'A very long condition name indeed'))).toHaveLength(24);
+		expect(conditionLabel(condition('c6', 'Quick Condition', 'Until removed', 'Judged'))).toBe('Judged');
+	});
+
+	it('names a custom condition by its header, as Forge Steel does', () => {
+		expect(conditionLabel(condition('c1', 'Custom Condition', 'Save ends', '**Hexed** *(Ajax)*\n\nA hexed target glows green.'))).toBe('Hexed (SE)');
+		expect(conditionLabel(condition('c2', 'Custom Condition', 'Until removed', 'Covered in sticky webbing that makes it hard to move or attack.'))).toBe('Custom Condition');
 	});
 });
 

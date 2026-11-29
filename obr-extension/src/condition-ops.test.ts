@@ -1,5 +1,5 @@
+import { CHIPS, type ConditionToken, QUICK_CONDITIONS, STANDARD_TYPES, chipState, chipStates, conditionToken, planApply, readOwnConditions } from './condition-ops.ts';
 import { CONDITIONS_KEY, LINK_KEY } from './keys.ts';
-import { type ConditionToken, STANDARD_TYPES, chipState, chipStates, conditionToken, planApply, readOwnConditions } from './condition-ops.ts';
 import { describe, expect, it } from 'vitest';
 import type { SummaryCondition } from './summary.ts';
 
@@ -37,9 +37,22 @@ describe('chip states across a selection', () => {
 		expect(chipState([], 'Dazed')).toBe('none');
 	});
 
-	it('cover Draw Steel\'s nine conditions, not custom or quick ones', () => {
+	it('cover Draw Steel\'s nine conditions, then the quick ones', () => {
 		expect(STANDARD_TYPES).toHaveLength(9);
-		expect([ ...chipStates([]).keys() ]).toEqual(STANDARD_TYPES);
+		expect(QUICK_CONDITIONS).toEqual([ 'Judged', 'Marked', 'Surprised' ]);
+		expect([ ...chipStates([]).keys() ]).toEqual(CHIPS);
+		expect(CHIPS).toEqual([ ...STANDARD_TYPES, ...QUICK_CONDITIONS ]);
+	});
+
+	it('count a quick chip\'s condition by name, however it was added', () => {
+		const tokens = [
+			monster('a', [ condition('1', 'Quick Condition', 'Until removed', 'Judged') ]),
+			monster('b', [ condition('2', 'Custom Condition', 'Save ends', ' judged ') ]),
+			monster('c', [ condition('3', 'Custom Condition', 'Until removed', '**Judged** *(Aria · Judgment)*\n\nWhenever a creature judged by you…') ])
+		];
+		expect(chipState(tokens, 'Judged')).toBe('all');
+		expect(chipState(tokens, 'Marked')).toBe('none');
+		expect(chipState([ ...tokens, monster('d', [ condition('4', 'Dazed', 'Save ends', 'Judged') ]) ], 'Judged')).toBe('some');
 	});
 });
 
@@ -85,6 +98,27 @@ describe('applying a change to a selection', () => {
 		]);
 		expect(planApply({ kind: 'add', type: 'Quick Condition', ends: 'Save ends', text: ' ' }, tokens, ids())).toEqual({ ok: false, problem: 'Name the condition.' });
 		expect(planApply({ kind: 'toggle', type: 'Sleepy', ends: 'Save ends' }, tokens, ids())).toEqual({ ok: false, problem: 'Pick a condition.' });
+	});
+
+	it('adds a quick chip as a Quick Condition that lasts until removed, whatever the Ends switch says', () => {
+		const tokens = [ hero('t1', 'h1'), monster('g1') ];
+		expect(planApply({ kind: 'toggle', type: 'Marked', ends: 'End of turn' }, tokens, ids())).toEqual({
+			ok: true,
+			heroPatches: [ { heroId: 'h1', tokenIds: [ 't1' ], add: [ condition('new1', 'Quick Condition', 'Until removed', 'Marked') ], remove: [] } ],
+			ownWrites: [ { tokenId: 'g1', conditions: [ condition('new2', 'Quick Condition', 'Until removed', 'Marked') ] } ]
+		});
+	});
+
+	it('removes every instance of a quick chip\'s condition when every token has it', () => {
+		const tokens = [
+			hero('t1', 'h1', [ condition('c1', 'Quick Condition', 'Until removed', 'Judged'), condition('c2', 'Custom Condition', 'Save ends', 'Judged') ]),
+			monster('g1', [ condition('c3', 'Quick Condition', 'Until removed', 'Judged'), condition('c4', 'Quick Condition', 'Until removed', 'Marked') ])
+		];
+		expect(planApply({ kind: 'toggle', type: 'Judged', ends: 'Save ends' }, tokens, ids())).toEqual({
+			ok: true,
+			heroPatches: [ { heroId: 'h1', tokenIds: [ 't1' ], add: [], remove: [ 'c1', 'c2' ] } ],
+			ownWrites: [ { tokenId: 'g1', conditions: [ condition('c4', 'Quick Condition', 'Until removed', 'Marked') ] } ]
+		});
 	});
 
 	it('removes one condition from one token', () => {

@@ -1,4 +1,4 @@
-import { CONDITION_TYPES, needsText, newCondition } from './conditions.ts';
+import { CONDITION_TYPES, conditionName, needsText, newCondition } from './conditions.ts';
 import { CONDITIONS_KEY } from './keys.ts';
 import type { SummaryCondition } from './summary.ts';
 import { readLink } from './links.ts';
@@ -11,6 +11,15 @@ import { readLink } from './links.ts';
 
 // The conditions with a chip of their own: Draw Steel's nine, not custom or quick ones
 export const STANDARD_TYPES: readonly string[] = CONDITION_TYPES.filter(type => !needsText(type));
+
+// Class conditions with a chip of their own (the Censor's Judged, the Tactician's Marked) and the quick
+// condition Forge Steel's own Add Condition menu offers. Each is a Quick Condition named by its text, as Forge
+// Steel makes it, and always lasts until removed, whatever the Ends switch says.
+export const QUICK_CONDITIONS: readonly string[] = [ 'Judged', 'Marked', 'Surprised' ];
+
+export const CHIPS: readonly string[] = [ ...STANDARD_TYPES, ...QUICK_CONDITIONS ];
+
+export const isQuickChip = (chip: string) => QUICK_CONDITIONS.includes(chip);
 
 export interface ConditionToken {
 	id: string;
@@ -47,21 +56,31 @@ export const conditionToken = (item: { id: string, name: string, metadata: Recor
 
 export type ChipState = 'all' | 'some' | 'none';
 
-const hasType = (conditions: SummaryCondition[], type: string) => conditions.some(c => c.type === type);
+// Whether a condition is the chip's: a standard chip by type; a quick chip by name, so a custom condition typed
+// by hand ("judged") counts too
+export const onChip = (condition: SummaryCondition, chip: string) => {
+	if (!isQuickChip(chip)) {
+		return condition.type === chip;
+	}
+	return needsText(condition.type) && (conditionName(condition).toLowerCase() === chip.toLowerCase());
+};
 
-// Whether every, some or none of the tokens has the condition
-export const chipState = (tokens: ConditionToken[], type: string): ChipState => {
-	const count = tokens.filter(token => hasType(token.conditions, type)).length;
+const hasChip = (conditions: SummaryCondition[], chip: string) => conditions.some(c => onChip(c, chip));
+
+// Whether every, some or none of the tokens has the chip's condition
+export const chipState = (tokens: ConditionToken[], chip: string): ChipState => {
+	const count = tokens.filter(token => hasChip(token.conditions, chip)).length;
 	if ((count === 0) || (tokens.length === 0)) {
 		return 'none';
 	}
 	return count === tokens.length ? 'all' : 'some';
 };
 
-export const chipStates = (tokens: ConditionToken[]) => new Map(STANDARD_TYPES.map(type => [ type, chipState(tokens, type) ]));
+export const chipStates = (tokens: ConditionToken[]) => new Map(CHIPS.map(chip => [ chip, chipState(tokens, chip) ]));
 
 export type ConditionOp =
-	// A chip: if every token has it, remove it from all of them; otherwise add it to those without it
+	// A chip (a standard type or a quick condition's name): if every token has it, remove it from all of them;
+	// otherwise add it to those without it. A quick chip ignores ends.
 	| { kind: 'toggle', type: string, ends: string }
 	// Any condition, custom and quick ones included, to every token
 	| { kind: 'add', type: string, ends: string, text: string }
@@ -116,12 +135,22 @@ export const planApply = (op: ConditionOp, tokens: ConditionToken[], newId: () =
 	const groups = groupTokens(tokens);
 	const changes: { group: Group, add: SummaryCondition[], remove: string[] }[] = [];
 
-	if (op.kind === 'toggle' || op.kind === 'add') {
-		const check = newCondition(op.type, op.ends, op.kind === 'add' ? op.text : '', 'check');
+	// The condition a toggle adds, as newCondition takes it
+	const chipCondition = (chip: string, ends: string) => (isQuickChip(chip) ? { type: 'Quick Condition', ends: 'Until removed', text: chip } : { type: chip, ends: ends, text: '' });
+	const toMake = op.kind === 'toggle' ? chipCondition(op.type, op.ends) : (op.kind === 'add' ? op : null);
+	if (toMake) {
+		if ((op.kind === 'toggle') && !CHIPS.includes(op.type)) {
+			return { ok: false, problem: 'Pick a condition.' };
+		}
+		const check = newCondition(toMake.type, toMake.ends, toMake.text, 'check');
 		if (!check.ok) {
 			return { ok: false, problem: check.problem };
 		}
 	}
+	const make = () => {
+		const made = newCondition(toMake!.type, toMake!.ends, toMake!.text, newId());
+		return made.ok ? [ made.condition ] : [];
+	};
 
 	const removeAll = (op.kind === 'toggle') && (chipState(tokens, op.type) === 'all');
 	groups.forEach(group => {
@@ -130,17 +159,14 @@ export const planApply = (op: ConditionOp, tokens: ConditionToken[], newId: () =
 		switch (op.kind) {
 			case 'toggle':
 				if (removeAll) {
-					remove = group.conditions.filter(c => c.type === op.type).map(c => c.id);
-				} else if (!hasType(group.conditions, op.type)) {
-					const made = newCondition(op.type, op.ends, '', newId());
-					add = made.ok ? [ made.condition ] : [];
+					remove = group.conditions.filter(c => onChip(c, op.type)).map(c => c.id);
+				} else if (!hasChip(group.conditions, op.type)) {
+					add = make();
 				}
 				break;
-			case 'add': {
-				const made = newCondition(op.type, op.ends, op.text, newId());
-				add = made.ok ? [ made.condition ] : [];
+			case 'add':
+				add = make();
 				break;
-			}
 			case 'remove':
 				if (group.tokenIds.includes(op.tokenId) && group.conditions.some(c => c.id === op.conditionId)) {
 					remove = [ op.conditionId ];

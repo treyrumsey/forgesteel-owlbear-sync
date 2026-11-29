@@ -33,7 +33,7 @@ const SETTLE_MS = 2000;
 const HOLD_MS = 10_000;
 const HUB_CHECK_MS = 60_000;
 // The Conditions panel's height in the token menu, in pixels (conditions-embed.html)
-const CONDITIONS_EMBED_HEIGHT = 136;
+const CONDITIONS_EMBED_HEIGHT = 190;
 
 // The background page has no UI: its log is the GM's way to see what the writer did (the browser console)
 // eslint-disable-next-line no-console
@@ -777,8 +777,9 @@ const createMenus = async () => {
 };
 
 // Everyone: the Conditions panel, in the menu of any selection of characters, linked or not. Its height is
-// fixed (Owlbear can't resize an embed as it opens): CONDITIONS_EMBED_HEIGHT fits its two rows of controls and
-// three of chips. The theme goes in the address so it opens in the right colours (theme.ts).
+// fixed (Owlbear can't resize an embed as it opens): CONDITIONS_EMBED_HEIGHT fits its row of controls and
+// four of chips (measured at 215px, the menu's width). The theme goes in the address so it opens in the right
+// colours (theme.ts).
 const createConditionsMenu = (mode: 'DARK' | 'LIGHT') => OBR.contextMenu.create({
 	id: CONDITIONS_MENU_ID,
 	icons: [ {
