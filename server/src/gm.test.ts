@@ -88,6 +88,24 @@ describe('GM endpoints', () => {
 		expect(hero.data).toEqual({ id: 'kalla', name: 'Kalla', state: { staminaDamage: 0 }, _syncSteel: { rev: 3 } });
 	});
 
+	it('say when a revision is damaged, rather than missing, and don\'t restore it', async () => {
+		const alice = await player('Alice');
+		await t.putHero(alice.access, { id: 'kalla', name: 'Kalla', state: { staminaDamage: 0 } });
+		await t.putHero(alice.access, { id: 'kalla', name: 'Kalla', state: { staminaDamage: 30 } });
+		t.db.exec('UPDATE hero_revisions SET data = x\'00\' WHERE rev = 1');
+
+		const shown = await t.call('/gm/heroes/kalla/revisions/1', gm);
+		const restored = await t.post('/gm/heroes/kalla/restore', { rev: 1 }, gm);
+		const missing = await t.post('/gm/heroes/kalla/restore', { rev: 9 }, gm);
+		const hero = await (await t.call('/data/forgesteel-heroes/kalla', alice.access)).json();
+
+		const damaged = { message: 'That revision is damaged, so it can\'t be shown or restored. Choose another one.' };
+		expect([ shown.status, await shown.json() ]).toEqual([ 409, damaged ]);
+		expect([ restored.status, await restored.json() ]).toEqual([ 409, damaged ]);
+		expect(missing.status).toBe(404);
+		expect(hero.data).toMatchObject({ state: { staminaDamage: 30 }, _syncSteel: { rev: 2 } });
+	});
+
 	it('bring back a deleted hero', async () => {
 		const alice = await player('Alice');
 		await t.putHero(alice.access, { id: 'kalla', name: 'Kalla' });

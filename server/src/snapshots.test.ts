@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createSnapshotter, listSnapshots, withUpgradedCopy } from './snapshots.ts';
+import { copyBeforeMigration, createSnapshotter, listSnapshots, pendingMigration, withUpgradedCopy } from './snapshots.ts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { getSchemaVersion, loadMigrations, migrate } from './db/migrate.ts';
 import { createServices } from './services.ts';
@@ -84,6 +84,57 @@ describe('database snapshots', () => {
 		expect(result.stderr).toContain('Exported room "Thursday group": 1 seats, 1 heroes, 0 homebrew');
 		expect(payload).toMatchObject({ format: 'sync-steel-room-export', room: { name: 'Thursday group' } });
 		expect(payload.heroes[0].data.state).toEqual({ staminaDamage: 5 });
+	});
+});
+
+describe('the copy before a migration', () => {
+	const latest = loadMigrations().length;
+
+	const setupOld = (version: number) => {
+		const dir = mkdtempSync(join(tmpdir(), 'sync-steel-before-'));
+		const db = openDatabase(join(dir, 'live.db'));
+		migrate(db, loadMigrations().slice(0, version));
+		return { db: db, dir: join(dir, 'snapshots') };
+	};
+
+	it('is only needed for an existing database that\'s out of date', () => {
+		const newer = setupOld(latest).db;
+		newer.exec(`PRAGMA user_version = ${latest + 1}`);
+
+		expect(pendingMigration(setupOld(0).db)).toBeNull();
+		expect(pendingMigration(setupOld(1).db)).toEqual({ from: 1, to: latest });
+		expect(pendingMigration(setupOld(latest).db)).toBeNull();
+		expect(pendingMigration(newer)).toBeNull();
+	});
+
+	it('is the database at its old version, and only the newest is kept, apart from the snapshots', () => {
+		const { db, dir } = setupOld(1);
+		createSnapshotter({ db: db, dir: dir, keep: 1, now: () => Date.parse('2026-11-22T12:00:00Z') }).snapshotIfDue();
+		const first = copyBeforeMigration(db, dir);
+		migrate(db, loadMigrations().slice(0, 2));
+
+		const second = copyBeforeMigration(db, dir);
+		createSnapshotter({ db: db, dir: dir, keep: 1, now: () => Date.parse('2026-11-23T12:00:00Z') }).snapshotIfDue();
+
+		expect(first).toMatch(/before-migration-v1\.db$/);
+		expect(getSchemaVersion(openDatabase(second))).toBe(2);
+		expect(readdirSync(dir).filter(name => name.endsWith('.db')).sort()).toEqual([ 'before-migration-v2.db', 'sync-steel-2026-11-23.db' ]);
+		expect(listSnapshots(dir)).toEqual([ 'sync-steel-2026-11-23.db' ]);
+	});
+
+	it('replaces an interrupted copy, and keeps the last good one if it fails', () => {
+		const { db, dir } = setupOld(1);
+		mkdirSync(dir);
+		writeFileSync(join(dir, 'before-migration-v1.db.partial'), 'half a database');
+		const path = copyBeforeMigration(db, dir);
+		const good = readFileSync(path);
+
+		db.exec('BEGIN');
+		expect(() => copyBeforeMigration(db, dir)).toThrow();
+		db.exec('ROLLBACK');
+
+		expect(readFileSync(path).equals(good)).toBe(true);
+		expect(readdirSync(dir)).toEqual([ 'before-migration-v1.db' ]);
 	});
 });
 

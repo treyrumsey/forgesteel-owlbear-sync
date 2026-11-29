@@ -2,6 +2,51 @@
 
 Decisions that change or refine the [research report](./forgesteel-owlbear-sync-report.md), newest first. Each says what was decided, why, and what it replaced. Setup and current state are in [SETUP.md](./SETUP.md).
 
+## Compact hero history, and saves rejected instead of replaced (29 Nov 2026)
+
+Each save used to store another whole gzipped hero (15–22 KB), although play usually changes only `state` or a heroic resource value. Revisions and merge copies were about 96% of each daily snapshot.
+
+**Decision** (migration `005-compact-history.sql`, `server/src/store/hero-packing.ts`): store each revision and merge copy as two pieces.
+- **The part:** `state`, plus each heroic resource's numeric value. These values sit deep inside `class` and other features, so `state` alone isn't enough: every resource change would need a new body.
+- **The body:** the rest of the hero, stored once in `hero_bodies` and shared by its revisions and merge copies. A body belongs to one hero, and is deleted once nothing uses it.
+
+**What players use doesn't change:** `heroes.data`, the Warehouse API and the hub still use whole heroes. Older whole revisions and merge copies aren't converted. They still work, and go away as usual.
+
+**The rebuilt hero must be exact,** because it can reach the main hero through a merge, an Owlbear edit or a GM restore.
+- **Writing:** the server rebuilds the hero from what it's about to store, including a body it would share, and compares hashes. If packing fails or the hashes differ, it stores the whole hero and logs a warning. A database error still undoes the save.
+- **Reading:** the server checks the hash again. Damaged history is an error, never treated as missing. (Merge copies from before migration 005 have no hash to check.)
+- **`canonicalJson` must never change its output:** every stored hash depends on it. `json.test.ts` checks its exact text.
+
+**Decision: a save whose base is missing or damaged is rejected.** A save with a missing base used to replace the hero, which could undo another device's changes.
+- **Only merges:** this covers device saves that need a merge and whose base belongs to this copy of the hero. New heroes, saves with no base, bases from before a re-creation, imports and restores work as before.
+- **Forge Steel** gets a `409` that says why and asks the player to reload. Forge Steel doesn't keep a rejected edit in its loaded hero, so the server keeps what was sent in `hero_rejected_saves` (the newest 5 per hero, without repeating the newest). If that fails too, the message says so. **No GM screen or API for these copies exists yet;** they're the next change.
+- **Owlbear** gets `base-gone` or `history-damaged`. Before this, reading damaged history threw an error in the socket handler. `@hono/node-server` logged it, but the edit never got an answer.
+- **GM tools** get a `409` for a damaged revision, and still get a `404` for one that isn't kept.
+
+**Measured locally with generated data** (not production): 5 full-size pregens, each with 139 revisions (695 in all) and 40 merge copies (200), saved through the real save code before and after. Every revision was rebuilt correctly.
+
+| Test | Revisions and their bodies | Merge copies | Whole database copy |
+|---|---|---|---|
+| A build edit every 4 sessions | 11.78 → 1.02 MB (91% less) | 3.39 → 0.05 MB | 17.1 → 2.1 MB |
+| Build edits every session, with 10 in the last one | 11.78 → 4.30 MB (64% less) | 3.39 → 0.05 MB | 17.1 → 5.6 MB |
+| Long notes (from about 8 KB, growing) | 14.37 → 3.42 MB (76% less) | 4.06 → 0.67 MB | 20.0 → 5.5 MB |
+| Five long homebrew features | 15.62 → 1.30 MB (92% less) | 4.49 → 0.05 MB | 21.4 → 2.4 MB |
+
+- **What limits the savings:** each different build needs its own body, and notes are part of `state`, so every revision stores them in full.
+- **Ordinary saves:** the median went from 3.4–3.9 ms to 4.1–4.3 ms, with 13, 39 and 95 session days.
+- **Merged saves:** the median went from 7.1–7.7 ms to 10.8–11.4 ms, **over the 10 ms target**. The extra time goes to checking the base and up to two new copies. Nearly all of each hash's 0.7 ms is spent building the sorted JSON. Building that text by concatenation looked faster alone, but not once it was hashed, so `canonicalJson` didn't change.
+
+- **Load tests,** before → after, with every save and Owlbear edit succeeding, no dropped connections and no fallback to whole copies. The stress phase has each hero saving and each table editing a token once a second, far more than real play:
+
+| Stress phase | 95th-percentile save | Peak memory | CPU |
+|---|---|---|---|
+| One table | 28 → 37 ms | 228 → 232 MB | 0.12 → 0.17 cores |
+| Ten tables (180 connections) | 22 → 29 ms | 290 → 349 MB | 0.42 → 0.53 cores |
+
+**Rejected:** storing references to the rules instead of their text. Forge Steel's rules change, so old revisions would change too, and it would only save about another 1%.
+
+**Before each migration,** the server copies the database; see [Durability](#durability-railway-backups-need-a-pro-workspace).
+
 ## Conditions UI: Draw Steel Tools' look, and Judged, Marked and Surprised (28 Nov 2026)
 
 Seen in a real Owlbear room, the new Conditions panel and popover had two problems.
@@ -208,7 +253,7 @@ The first four were confirmed with the user before building; the rest are defaul
 - **Limits:**
   - 300 patches a minute per Owlbear token;
   - Owlbear messages up to 16 KB (Forge Steel devices stay at 1 KB);
-  - `base-gone` when the base revision has been pruned (each hero keeps its last 100).
+  - `base-gone` when the base revision has been pruned (each hero keeps its last 100), and since 29 Nov 2026, `history-damaged` when it can't be read.
 - **The bundle must export `applyTokenPatch`:** the api won't start with an older bundle, and its error says how to rebuild it.
 
 ### Railway: saving watch paths redeploys
@@ -313,6 +358,7 @@ All confirmed with the user before building, except the counter rule and the ses
 - **Heroic resource values** merge by feature id, wherever the feature is, so a remote change survives a save that changed something else in `class`.
 - **Counters combine** when both sides changed them: `staminaDamage`, `staminaTemp`, `recoveriesUsed`, `surges` and heroic resource values become the server's value plus the save's change from its base.
 - **Imports and restores** replace the hero, as before.
+- **If the base is damaged or no longer kept,** the save is [rejected](#compact-hero-history-and-saves-rejected-instead-of-replaced-29-nov-2026) (since 29 Nov 2026).
 
 **Why counters combine** (found in the live test): Forge Steel takes damage from temporary stamina first. A GM adding 4 temporary stamina while a player took 1 damage from an open Vitals panel lost the GM's +4 under last writer wins. Combined, it's +3.
 
@@ -524,6 +570,7 @@ The project was called "Table Link". It's now **Sync Steel**:
 |---|---|
 | Hero revisions (last 100 per hero, plus each day's last for 90 days) and soft deletes | Undoing a bad edit or delete for one hero, from the GM API |
 | **Daily snapshots:** `VACUUM INTO /data/snapshots/sync-steel-YYYY-MM-DD.db`, keeping the last 14 | Rolling back the whole room. The GM exports the room from a snapshot (`GET /gm/snapshots/:date/export`) and imports it, so no SSH access is needed |
+| **Pre-migration copy:** `before-migration-v<N>.db` in the snapshot folder, where N is the schema version it holds. Only the newest is kept (since 29 Nov 2026) | Going back to the build from before a migration, [by hand](./railway.md#going-back-to-before-a-migration). If the copy fails, the server stops without migrating. With snapshots off, it warns and migrates without a copy |
 | GM export (current data, gzipped JSON) and import (dry run first; never deletes) | The copy outside Railway; also a restore into a new room |
 
 **Snapshots keep the schema they were taken with,** so the server never queries one directly. It migrates a temporary copy and exports from that (`withUpgradedCopy` in `server/src/snapshots.ts`); the snapshot itself isn't changed. `export-room.ts` does the same.

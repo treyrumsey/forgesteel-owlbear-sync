@@ -1,4 +1,5 @@
 import { type AppEnv, type Services, createServices } from '../services.ts';
+import { type HeroRow, HistoryError } from '../store/heroes.ts';
 import { HttpError, fail, readObject, requireName } from '../http.ts';
 import { buildRoomExport, importRoom, parseRoomExport } from '../room-export.ts';
 import { generateDeviceToken, generateJoinCode, normalizeJoinCode } from '../secrets.ts';
@@ -7,7 +8,6 @@ import { limitBody, stampHero } from './warehouse.ts';
 import { listSnapshots, withUpgradedCopy } from '../snapshots.ts';
 import { requireDevice, requireGm } from './auth.ts';
 import type { Context } from 'hono';
-import type { HeroRow } from '../store/heroes.ts';
 import { Hono } from 'hono';
 import type { JsonObject } from '../json.ts';
 import type { RoomExport } from '../room-export.ts';
@@ -45,6 +45,23 @@ export const gmRoutes = (s: Services) => {
 			throw fail(404, 'Not found');
 		}
 		return row;
+	};
+
+	const readRevision = (roomId: string, heroId: string, rev: unknown) => {
+		let data: JsonObject | undefined;
+		try {
+			data = Number.isInteger(rev) ? s.heroes.getRevisionData(roomId, heroId, rev as number) : undefined;
+		} catch (error) {
+			if (!(error instanceof HistoryError)) {
+				throw error;
+			}
+			s.log(`  error: ${error.message}`);
+			throw fail(409, 'That revision is damaged, so it can\'t be shown or restored. Choose another one.');
+		}
+		if (!data) {
+			throw fail(404, 'That revision is no longer kept');
+		}
+		return data;
 	};
 
 	app.get('/gm/room', c => {
@@ -156,11 +173,7 @@ export const gmRoutes = (s: Services) => {
 	app.get('/gm/heroes/:heroId/revisions/:rev', c => {
 		const principal = c.get('principal');
 		const rev = Number(c.req.param('rev'));
-		const data = Number.isInteger(rev) ? s.heroes.getRevisionData(principal.roomId, c.req.param('heroId'), rev) : undefined;
-		if (!data) {
-			throw fail(404, 'That revision is no longer kept');
-		}
-		return c.json({ data: stampHero(data, rev) });
+		return c.json({ data: stampHero(readRevision(principal.roomId, c.req.param('heroId'), rev), rev) });
 	});
 
 	// Restores a kept revision, or with no rev, brings back a deleted hero as it was. Either way it's a new revision.
@@ -168,17 +181,14 @@ export const gmRoutes = (s: Services) => {
 		const principal = c.get('principal');
 		const row = findHero(principal.roomId, c.req.param('heroId'));
 		const body = (c.req.header('content-length') ?? '0') === '0' ? {} : await readObject(c);
-		let data: JsonObject | undefined;
+		let data: JsonObject;
 		if (body.rev === undefined) {
 			if (row.deleted_at === null) {
 				throw fail(400, 'Say which revision to restore');
 			}
 			data = JSON.parse(row.data) as JsonObject;
 		} else {
-			data = Number.isInteger(body.rev) ? s.heroes.getRevisionData(principal.roomId, row.id, body.rev as number) : undefined;
-			if (!data) {
-				throw fail(404, 'That revision is no longer kept');
-			}
+			data = readRevision(principal.roomId, row.id, body.rev);
 		}
 
 		const result = s.heroes.save({

@@ -1,5 +1,6 @@
-import { type JsonObject, hashOf } from '../json.ts';
+import { type JsonObject, hashOf, isObject } from '../json.ts';
 import { gunzipSync, gzipSync } from 'node:zlib';
+import { packHero, unpackHero } from './hero-packing.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import { mergeHero } from '../merge.ts';
 import { transaction } from '../db/database.ts';
@@ -26,6 +27,45 @@ export interface RevisionRow {
 	device_id: string | null;
 	sid: string | null;
 	created_at: string;
+}
+
+export type HistoryProblem = 'damaged' | 'missing';
+
+// Thrown when the history a save or restore needs can't be used: it's damaged, or it's no longer kept.
+// A save that throws this has changed nothing.
+export class HistoryError extends Error {
+	problem: HistoryProblem;
+
+	constructor(problem: HistoryProblem, message: string, options?: ErrorOptions) {
+		super(message, options);
+		this.name = 'HistoryError';
+		this.problem = problem;
+	}
+}
+
+// A stored revision or merge copy: the whole hero, or with a body_hash, only the part that isn't in that body
+interface StoredCopy {
+	data: Uint8Array;
+	body_hash: string | null;
+}
+
+interface SessionWriteRow {
+	rev: number;
+	// Null when the session's copy is the revision itself
+	data: Uint8Array | null;
+	body_hash: string | null;
+	// Null for copies from before migration 005
+	data_hash: string | null;
+}
+
+export interface RejectedSaveInput {
+	roomId: string;
+	heroId: string;
+	seatId: string | null;
+	deviceId: string | null;
+	// The hero without its _syncSteel stamp
+	data: JsonObject;
+	reason: HistoryProblem;
 }
 
 export interface HeroWriter {
@@ -72,6 +112,9 @@ export interface Retention {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+// Each hero keeps this many of its latest rejected saves
+export const REJECTED_SAVES_KEPT = 5;
+
 // Keeps the latest revisions, and each day's last one within the daily window. The subquery runs for each
 // older revision, so it relies on the hero_revisions_day index (migration 004).
 export const PRUNE_REVISIONS_SQL = `
@@ -85,7 +128,26 @@ export const PRUNE_REVISIONS_SQL = `
 		)
 	)`;
 
-export const createHeroStore = (db: DatabaseSync, now: () => number, retention: Retention) => {
+// Runs on every save too. Each lookup relies on its table's body index (migration 005).
+export const PRUNE_BODIES_SQL = `
+	DELETE FROM hero_bodies AS b
+	WHERE b.room_id = :room AND b.hero_id = :hero
+	AND NOT EXISTS (
+		SELECT 1 FROM hero_revisions AS r
+		WHERE r.room_id = b.room_id AND r.hero_id = b.hero_id AND r.body_hash = b.hash
+	)
+	AND NOT EXISTS (
+		SELECT 1 FROM hero_session_writes AS w
+		WHERE w.room_id = b.room_id AND w.hero_id = b.hero_id AND w.body_hash = b.hash
+	)`;
+
+const zip = (value: unknown) => gzipSync(JSON.stringify(value));
+
+const unzip = (data: Uint8Array) => JSON.parse(gunzipSync(data).toString('utf8')) as unknown;
+
+const describeError = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+export const createHeroStore = (db: DatabaseSync, now: () => number, retention: Retention, log: (line: string) => void = () => undefined) => {
 	const iso = (ms: number) => new Date(ms).toISOString();
 
 	const sql = {
@@ -102,17 +164,30 @@ export const createHeroStore = (db: DatabaseSync, now: () => number, retention: 
 				created_rev = excluded.created_rev, updated_at = excluded.updated_at, deleted_at = NULL`),
 		softDelete: db.prepare('UPDATE heroes SET deleted_at = ?, updated_at = ? WHERE room_id = ? AND id = ? AND deleted_at IS NULL'),
 		insertRevision: db.prepare(`
-			INSERT INTO hero_revisions (room_id, hero_id, rev, data, hash, source, seat_id, device_id, sid, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+			INSERT INTO hero_revisions (room_id, hero_id, rev, data, hash, source, seat_id, device_id, sid, created_at, body_hash)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		listRevisions: db.prepare('SELECT rev, hash, source, seat_id, device_id, sid, created_at FROM hero_revisions WHERE room_id = ? AND hero_id = ? ORDER BY rev DESC'),
-		getRevision: db.prepare('SELECT data FROM hero_revisions WHERE room_id = ? AND hero_id = ? AND rev = ?'),
+		getRevision: db.prepare('SELECT data, hash, body_hash FROM hero_revisions WHERE room_id = ? AND hero_id = ? AND rev = ?'),
 		pruneRevisions: db.prepare(PRUNE_REVISIONS_SQL),
-		getSessionWrite: db.prepare('SELECT rev, data FROM hero_session_writes WHERE room_id = ? AND hero_id = ? AND sid = ?'),
+		getBody: db.prepare('SELECT data FROM hero_bodies WHERE room_id = ? AND hero_id = ? AND hash = ?'),
+		insertBody: db.prepare('INSERT INTO hero_bodies (room_id, hero_id, hash, data) VALUES (?, ?, ?, ?)'),
+		pruneBodies: db.prepare(PRUNE_BODIES_SQL),
+		getSessionWrite: db.prepare('SELECT rev, data, body_hash, data_hash FROM hero_session_writes WHERE room_id = ? AND hero_id = ? AND sid = ?'),
 		putSessionWrite: db.prepare(`
-			INSERT INTO hero_session_writes (room_id, hero_id, sid, rev, data, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-			ON CONFLICT (room_id, hero_id, sid) DO UPDATE SET rev = excluded.rev, data = excluded.data, updated_at = excluded.updated_at`),
+			INSERT INTO hero_session_writes (room_id, hero_id, sid, rev, data, updated_at, body_hash, data_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (room_id, hero_id, sid) DO UPDATE SET
+				rev = excluded.rev, data = excluded.data, updated_at = excluded.updated_at,
+				body_hash = excluded.body_hash, data_hash = excluded.data_hash`),
 		pruneSessionWrites: db.prepare('DELETE FROM hero_session_writes WHERE room_id = ? AND hero_id = ? AND updated_at < ?'),
-		clearSessionWrites: db.prepare('DELETE FROM hero_session_writes WHERE room_id = ? AND hero_id = ?')
+		clearSessionWrites: db.prepare('DELETE FROM hero_session_writes WHERE room_id = ? AND hero_id = ?'),
+		newestRejected: db.prepare('SELECT hash FROM hero_rejected_saves WHERE room_id = ? AND hero_id = ? ORDER BY id DESC LIMIT 1'),
+		insertRejected: db.prepare(`
+			INSERT INTO hero_rejected_saves (room_id, hero_id, seat_id, device_id, reason, hash, created_at, data)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
+		pruneRejected: db.prepare(`
+			DELETE FROM hero_rejected_saves WHERE room_id = :room AND hero_id = :hero AND id NOT IN (
+				SELECT id FROM hero_rejected_saves WHERE room_id = :room AND hero_id = :hero ORDER BY id DESC LIMIT ${REJECTED_SAVES_KEPT}
+			)`)
 	};
 
 	const get = (roomId: string, id: string) => sql.get.get(roomId, id) as HeroRow | undefined;
@@ -136,15 +211,77 @@ export const createHeroStore = (db: DatabaseSync, now: () => number, retention: 
 		return null;
 	};
 
-	const getRevisionData = (roomId: string, heroId: string, rev: number) => {
-		const row = sql.getRevision.get(roomId, heroId, rev) as { data: Uint8Array } | undefined;
-		return row ? JSON.parse(gunzipSync(row.data).toString('utf8')) as JsonObject : undefined;
+	const getBody = (roomId: string, heroId: string, hash: string) => {
+		return (sql.getBody.get(roomId, heroId, hash) as { data: Uint8Array } | undefined)?.data;
 	};
 
-	const unzip = (data: Uint8Array) => JSON.parse(gunzipSync(data).toString('utf8')) as JsonObject;
+	// A copy of the hero to store as a revision or merge copy, after storing its body if that's new. The copy is
+	// rebuilt from exactly what will be stored, and stored whole instead if that doesn't give the same hero.
+	// Only packing is allowed to fail here: a database error must still undo the save.
+	const storeCopy = (roomId: string, heroId: string, hero: JsonObject, hash: string): StoredCopy => {
+		let packed: { body: JsonObject, data: Uint8Array, bodyHash: string } | undefined;
+		let problem = '';
+		try {
+			const { body, part } = packHero(hero);
+			packed = { body: body, data: zip(part), bodyHash: hashOf(body) };
+		} catch (error) {
+			problem = describeError(error);
+		}
+		if (packed) {
+			const stored = getBody(roomId, heroId, packed.bodyHash);
+			let bodyData = stored;
+			let matches = false;
+			try {
+				bodyData ??= zip(packed.body);
+				matches = hashOf(unpackHero(unzip(bodyData), unzip(packed.data))) === hash;
+				problem = 'the rebuilt hero is different';
+			} catch (error) {
+				problem = describeError(error);
+			}
+			if (matches && bodyData) {
+				if (!stored) {
+					sql.insertBody.run(roomId, heroId, packed.bodyHash, bodyData);
+				}
+				return { data: packed.data, body_hash: packed.bodyHash };
+			}
+		}
+		log(`  WARNING: stored a whole copy of hero ${heroId}, because a compact one couldn't be used: ${problem}`);
+		return { data: zip(hero), body_hash: null };
+	};
+
+	// Damaged history is never treated as missing, or used
+	const readCopy = (roomId: string, heroId: string, copy: StoredCopy, hash: string | null, label: string): JsonObject => {
+		const bodyData = copy.body_hash === null ? null : getBody(roomId, heroId, copy.body_hash);
+		let problem = 'its hash is different';
+		let cause: unknown;
+		try {
+			if (bodyData === undefined) {
+				throw new Error('its body is missing');
+			}
+			const hero = bodyData === null ? unzip(copy.data) : unpackHero(unzip(bodyData), unzip(copy.data));
+			if (!isObject(hero)) {
+				throw new Error('it isn\'t a hero');
+			}
+			if ((hash === null) || (hashOf(hero) === hash)) {
+				return hero;
+			}
+		} catch (error) {
+			problem = describeError(error);
+			cause = error;
+		}
+		throw new HistoryError('damaged', `${label} of hero ${heroId} is damaged: ${problem}`, { cause: cause });
+	};
+
+	// Undefined if the revision isn't kept. Throws a HistoryError if it's damaged.
+	const getRevisionData = (roomId: string, heroId: string, rev: number) => {
+		const row = sql.getRevision.get(roomId, heroId, rev) as (StoredCopy & { hash: string }) | undefined;
+		return row ? readCopy(roomId, heroId, row, row.hash, `rev ${rev}`) : undefined;
+	};
 
 	// A device's save is merged three ways against its base (report §4.4, merge.ts). Imports and restores
-	// replace the hero, and so does a device save with no usable base, which is logged as a warning.
+	// replace the hero. So does a device save that names no base, or one from before the hero was re-created;
+	// both are logged as warnings. If the base it needs is damaged or no longer kept, the save throws a
+	// HistoryError instead, because replacing the hero could undo another device's changes.
 	//
 	// The base is what the saving copy started from. Forge Steel ignores the response to a save, so a copy
 	// carries the stamp it was loaded with; if this session has saved since, its copy starts from that save
@@ -156,7 +293,7 @@ export const createHeroStore = (db: DatabaseSync, now: () => number, retention: 
 		const { roomId, id, writer } = input;
 		const existing = get(roomId, id);
 		const live = (existing && (existing.deleted_at === null)) ? existing : undefined;
-		const sessionRow = writer.sid ? sql.getSessionWrite.get(roomId, id, writer.sid) as { rev: number, data: Uint8Array | null } | undefined : undefined;
+		const sessionRow = writer.sid ? sql.getSessionWrite.get(roomId, id, writer.sid) as SessionWriteRow | undefined : undefined;
 		const sessionRev = sessionRow ? sessionRow.rev : null;
 		const fromSession = (sessionRow !== undefined) && ((input.stampRev === null) || (sessionRow.rev > input.stampRev));
 		const baseRev = fromSession ? sessionRev : input.stampRev;
@@ -165,21 +302,23 @@ export const createHeroStore = (db: DatabaseSync, now: () => number, retention: 
 		let data = input.data;
 		let conflicts: string[] = [];
 		let warning = writer.source === 'device' ? describeBase(live, existing, baseRev) : null;
-		const sent = fromSession && sessionRow.data ? sessionRow.data : null;
+		const sent = fromSession && sessionRow.data ? { data: sessionRow.data, body_hash: sessionRow.body_hash } : null;
 		const needsMerge = (writer.source === 'device') && live && (baseRev !== null) && (baseRev >= live.created_rev) && ((baseRev < live.rev) || (sent !== null));
 		if (needsMerge) {
-			const base = sent ? unzip(sent) : getRevisionData(roomId, id, baseRev);
-			if (base) {
-				const result = mergeHero(base, JSON.parse(live.data) as JsonObject, input.data);
-				data = result.merged;
-				conflicts = result.conflicts;
-				warning = null;
-			} else {
-				warning = `base rev ${baseRev} is no longer kept, so this save replaced rev ${live.rev}`;
+			const base = sent && sessionRow
+				? readCopy(roomId, id, sent, sessionRow.data_hash, `the merge copy for rev ${sessionRow.rev}`)
+				: getRevisionData(roomId, id, baseRev);
+			if (!base) {
+				throw new HistoryError('missing', `base rev ${baseRev} of hero ${id} is no longer kept (current is rev ${live.rev})`);
 			}
+			const result = mergeHero(base, JSON.parse(live.data) as JsonObject, input.data);
+			data = result.merged;
+			conflicts = result.conflicts;
+			warning = null;
 		}
-		const hash = hashOf(data);
-		const merged = hash !== hashOf(input.data);
+		const sentHash = hashOf(input.data);
+		const hash = data === input.data ? sentHash : hashOf(data);
+		const merged = hash !== sentHash;
 
 		// Unchanged, such as a device re-saving a hero it was just sent. This doesn't count as the session's
 		// write: the session's other copies may be older, and must still merge against what they were based on.
@@ -189,12 +328,13 @@ export const createHeroStore = (db: DatabaseSync, now: () => number, retention: 
 
 		const rev = (existing ? existing.rev : 0) + 1;
 		const createdRev = live ? live.created_rev : rev;
-		const json = JSON.stringify(data);
-		sql.upsert.run(roomId, id, input.ownerSeatId, json, hash, rev, createdRev, timestamp);
-		sql.insertRevision.run(roomId, id, rev, gzipSync(json), hash, writer.source, writer.seatId, writer.deviceId, writer.sid, timestamp);
+		sql.upsert.run(roomId, id, input.ownerSeatId, JSON.stringify(data), hash, rev, createdRev, timestamp);
+		const copy = storeCopy(roomId, id, data, hash);
+		sql.insertRevision.run(roomId, id, rev, copy.data, hash, writer.source, writer.seatId, writer.deviceId, writer.sid, timestamp, copy.body_hash);
 		// After a merge, the session's copy is what it sent (an open drawer keeps saving from it), not this revision
 		if (writer.sid) {
-			sql.putSessionWrite.run(roomId, id, writer.sid, rev, merged ? gzipSync(JSON.stringify(input.data)) : null, timestamp);
+			const sentCopy = merged ? storeCopy(roomId, id, input.data, sentHash) : null;
+			sql.putSessionWrite.run(roomId, id, writer.sid, rev, sentCopy?.data ?? null, timestamp, sentCopy?.body_hash ?? null, sentCopy ? sentHash : null);
 		}
 
 		sql.pruneRevisions.run({
@@ -205,8 +345,22 @@ export const createHeroStore = (db: DatabaseSync, now: () => number, retention: 
 			cutoff: iso(nowMs - (retention.dailyDays * DAY_MS))
 		});
 		sql.pruneSessionWrites.run(roomId, id, iso(nowMs - (retention.sessionDays * DAY_MS)));
+		sql.pruneBodies.run({ room: roomId, hero: id });
 
 		return { changed: true, rev: rev, previousRev: live ? live.rev : 0, ...bases, merged: merged, conflicts: conflicts, warning: warning };
+	});
+
+	// Keeps a save that threw a HistoryError, so the GM can recover it. Call it after the save has been undone.
+	// Sending the same hero again keeps only one copy.
+	const keepRejected = (input: RejectedSaveInput) => transaction(db, () => {
+		const { roomId, heroId } = input;
+		const hash = hashOf(input.data);
+		const newest = sql.newestRejected.get(roomId, heroId) as { hash: string } | undefined;
+		if (newest?.hash === hash) {
+			return;
+		}
+		sql.insertRejected.run(roomId, heroId, input.seatId, input.deviceId, input.reason, hash, iso(now()), zip(input.data));
+		sql.pruneRejected.run({ room: roomId, hero: heroId });
 	});
 
 	return {
@@ -218,12 +372,14 @@ export const createHeroStore = (db: DatabaseSync, now: () => number, retention: 
 		listDeleted: (roomId: string) => sql.listDeleted.all(roomId) as unknown as HeroRow[],
 		listAll: (roomId: string) => sql.listAll.all(roomId) as unknown as HeroRow[],
 		save: save,
+		keepRejected: keepRejected,
 		// Soft delete: the row keeps its revision number, so re-creating the hero continues from it
 		softDelete: (roomId: string, id: string) => transaction(db, () => {
 			const timestamp = iso(now());
 			const deleted = sql.softDelete.run(timestamp, timestamp, roomId, id).changes > 0;
 			if (deleted) {
 				sql.clearSessionWrites.run(roomId, id);
+				sql.pruneBodies.run({ room: roomId, hero: id });
 			}
 			return deleted;
 		}),

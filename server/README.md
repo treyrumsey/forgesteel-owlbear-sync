@@ -45,7 +45,7 @@ To connect the fork: open the **Sync Steel** page (footer button) in `npm start`
 | `MAX_ROOMS` | `10` | Room creation is open, so the server holds at most this many rooms |
 | `ACCESS_TOKEN_TTL_SECONDS`, `REFRESH_TOKEN_TTL_SECONDS` | 15 minutes, 90 days | Token lifetimes |
 | `REVISION_KEEP_LAST`, `REVISION_DAILY_DAYS` | `100`, `90` | Each hero keeps its last N revisions, plus each day's last revision for this many days |
-| `SNAPSHOT_DIR`, `SNAPSHOT_KEEP` | `snapshots/` next to the database, `14` | Daily whole-database copies; `SNAPSHOT_KEEP=0` turns them off |
+| `SNAPSHOT_DIR`, `SNAPSHOT_KEEP` | `snapshots/` next to the database, `14` | Daily whole-database copies, and the copy made before a migration (`before-migration-v<N>.db`, which isn't counted). `SNAPSHOT_KEEP=0` turns both off. If the copy before a migration fails, the server stops without migrating |
 | `DEV_SEED` | off | Create the Dev room. Refused in production |
 | `SUMMARY_MODULE` | `server/build/hero-summary.mjs` | The hero summary bundle. Required in production: the server won't start without it |
 
@@ -70,6 +70,7 @@ Behaviour details:
 - An expired access token gets `401 {"msg":"Token has expired"}`, which triggers Forge Steel's refresh and retry.
 - PUTs return `204`, or `400` when the id doesn't match the URL.
 - A player's PUT to another seat's hero gets `403`.
+- A hero PUT gets `409` if it needs a merge and its base is damaged or no longer kept. The hero doesn't change and no event is sent. The server keeps what was sent in `hero_rejected_saves` (the newest 5 per hero), and the message says whether that worked. There's no API to read these copies yet.
 - Deletes are soft.
 
 **Sync Steel additions to heroes:**
@@ -80,6 +81,7 @@ Behaviour details:
   - **Base:** the copy's stamp, or this session's own last save if newer ([finding 2](../docs/sync-steel/spike-results.md#2-the-stamp-alone-is-not-a-safe-merge-base)). After a merged save, the session's base is what it sent.
   - **Logging:** each save logs its stamp, session and base revisions, and whether it was merged.
 - **Revision records:** each revision stores the session id (`sid`), device, seat and source.
+- **Compact history** (`src/store/hero-packing.ts`): `heroes.data` is always the whole hero. In `hero_revisions` and `hero_session_writes`, a row with a `body_hash` holds only `state` and the heroic resource values; the rest is in `hero_bodies`. A row without one holds the whole hero, as all rows did before migration 005. The rebuilt hero's hash is checked on every write and read. Use the store (`getRevisionData`) rather than reading `data` directly. See [decisions.md](../docs/sync-steel/decisions.md#compact-hero-history-and-saves-rejected-instead-of-replaced-29-nov-2026).
 - **Idempotent delete:** deleting a hero that's already deleted (and was visible to the caller) returns `204`, so a device can apply a delete made elsewhere through Forge Steel's own `deleteHero`.
 - **Events:** each committed change emits `hero.changed` or `hero.deleted`, and a GM disconnecting a device emits `device.revoked` (`src/events.ts`). The live hub listens to them.
 
@@ -103,7 +105,7 @@ Behaviour details:
 | ← `{ type: "synced" }` | The catch-up is complete |
 | → `{ type: "patch", heroId, baseRev, editId, values?, conditions? }` | **Phase 5:** an edit made on a linked token (`src/token-patch.ts`). `values` holds the token's new Draw Steel Tools values, any of `stamina`, `temporaryStamina`, `recoveries`, `surges` and `heroicResource`. `conditions` is `{ add: [condition], remove: [id] }`. `baseRev` is the summary revision the token shows |
 | ← `{ type: "ack", editId, rev, summaryRev }` | Saved as `rev` (or unchanged at it). A summary at `summaryRev` or later follows, unless the client already has it |
-| ← `{ type: "reject", editId, reason }` | `invalid`, `rate-limited`, `unknown-hero` (missing or deleted), or `base-gone` (the base revision is no longer kept) |
+| ← `{ type: "reject", editId, reason }` | `invalid`, `rate-limited`, `unknown-hero` (missing or deleted), `base-gone` (the base revision is no longer kept), or `history-damaged` (it can't be read) |
 
 **How a patch is applied:** the hero as it was at `baseRev` gets the token's values written back with `HeroSummaryLogic.applyTokenPatch` (from the summary bundle):
 - stamina becomes damage against the maximum;
@@ -139,7 +141,7 @@ Join codes are 10 Crockford base32 characters shown as `XXXXX-XXXXX`. They're ca
 | `PATCH /gm/seats/{id}` | `{ name }`: renames a seat |
 | `DELETE /gm/devices/{id}` | Revokes a device, effective at its next request |
 | `GET /gm/heroes/deleted` | Lists soft-deleted heroes |
-| `GET /gm/heroes/{id}/revisions[/{rev}]` | Lists a hero's kept revisions, or shows one |
+| `GET /gm/heroes/{id}/revisions[/{rev}]` | Lists a hero's kept revisions, or shows one. A damaged revision gets `409`, and one that isn't kept gets `404`, here and when restoring |
 | `POST /gm/heroes/{id}/restore` | `{ rev }` restores a revision as a new revision; `{}` brings back a deleted hero |
 | `GET /gm/audit?limit=` | Joins, revocations, code rotations, deletes, restores, exports and imports |
 | `GET /gm/export` | The whole room as `sync-steel-<room>-<date>.json.gz`. No device tokens or secrets |
@@ -157,6 +159,7 @@ Join codes are 10 Crockford base32 characters shown as `XXXXX-XXXXX`. They're ca
 |---|---|
 | One hero was edited or deleted by mistake | `GET /gm/heroes/{id}/revisions`, then `POST /gm/heroes/{id}/restore` |
 | The whole room needs rolling back | `GET /gm/snapshots/{date}/export`, then `POST /gm/import?dryRun=1`, then the same without `dryRun` |
+| A migration went wrong | [Going back to before a migration](../docs/sync-steel/railway.md#going-back-to-before-a-migration). This loses every change made since |
 | The volume or the Railway project is lost | Create a room, then import the latest GM export into it. Players join again with the new code and pick their seats |
 
 `node src/tools/export-room.ts <database file> [room] [--base64]` writes a room export from any database file, such as a downloaded snapshot. Running it on Railway needs an SSH key: `railway ssh keys add`.
@@ -206,10 +209,10 @@ npx eslint server/src
 | `src/main.ts` | Entry point: config, database, migrations, dev seed, snapshots, listen |
 | `src/app.ts` | The Hono app, with logging, CORS and errors |
 | `src/routes/` | Auth and Warehouse, rooms, GM |
-| `src/store/` | SQL for rooms, seats and devices; heroes; homebrew; seat data |
+| `src/store/` | SQL for rooms, seats and devices; heroes and their compact history; homebrew; seat data |
 | `src/db/` | Opening the database, migrations, and `migrations/NNN-name.sql` |
 | `src/room-export.ts` | Export and import |
-| `src/snapshots.ts` | Daily snapshots |
+| `src/snapshots.ts` | Daily snapshots, the copy before a migration, and reading older snapshots |
 | `src/hub.ts` | The live hub: whole heroes for Forge Steel devices, summaries for Owlbear |
 | `src/summary.ts` | Loads the hero summary bundle |
 | `src/tools/` | Operator scripts |
@@ -222,5 +225,5 @@ npx eslint server/src
   - explicit `.ts` extensions on relative imports.
 
   `main.test.ts` starts `node src/main.ts` for real to catch violations.
-- **Migrations:** add a new numbered `.sql` file to change the schema; never edit one that has shipped. A server refuses to start on a newer schema, so once a migration has deployed, don't roll the api back to a build from before it: fix forward instead. Old snapshots are migrated each time they're restored, so keep migrations quick, and make sure they work on any older data.
+- **Migrations:** add a new numbered `.sql` file to change the schema; never edit one that has shipped. A server refuses to start on a newer schema, so once a migration has deployed, don't roll the api back to a build from before it without [restoring the copy made before the migration](../docs/sync-steel/railway.md#going-back-to-before-a-migration). Fix forward if you can. Old snapshots are migrated each time they're restored, so keep migrations quick, and make sure they work on any older data.
 - **Dependencies:** install with `npm install --prefix server …`, never into the root `package.json`. Avoid packages that compile on install (`ignore-scripts=true`).

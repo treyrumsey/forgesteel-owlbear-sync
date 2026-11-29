@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { API_VERSION } from './routes/auth.ts';
 import type { ServerEvent } from './events.ts';
 import { connect as connectSocket } from 'node:net';
+import { gunzipSync } from 'node:zlib';
 
 let t: TestServer;
 let alice: string;
@@ -217,6 +218,72 @@ describe('Warehouse API: data', () => {
 		await t.call('/data/forgesteel-heroes/hero-5', token, { method: 'DELETE' });
 
 		expect(events.map(event => [ event.type, 'heroId' in event ? event.heroId : null, 'rev' in event ? event.rev : null ])).toEqual([ [ 'hero.changed', 'hero-5', 1 ], [ 'hero.deleted', 'hero-5', 1 ] ]);
+	});
+
+	describe('when the history a save needs can\'t be used', () => {
+		// Rev 1, then rev 2 from Alice's laptop. Her iPad still has rev 1.
+		const setupHero = async (id: string) => {
+			const laptop = await access(alice);
+			const ipad = await access(aliceIpad);
+			const of = (damage: number, notes: string) => ({ id: id, name: 'Brin', state: { staminaDamage: damage, notes: notes }, _syncSteel: { rev: 1 } });
+			await t.putHero(laptop, of(0, ''));
+			await t.putHero(laptop, of(5, ''));
+			const tables = () => [ 'heroes', 'hero_revisions', 'hero_session_writes', 'hero_bodies' ].map(table => {
+				return t.db.prepare(`SELECT * FROM ${table} WHERE ${table === 'heroes' ? 'id' : 'hero_id'} = ?`).all(id);
+			});
+			const rejected = () => t.db.prepare('SELECT * FROM hero_rejected_saves WHERE hero_id = ? ORDER BY id').all(id);
+			return { saveFromIpad: (notes: string) => t.putHero(ipad, of(0, notes)), laptop: laptop, tables: tables, rejected: rejected };
+		};
+
+		it.each([
+			[ 'damaged', 'UPDATE hero_revisions SET data = x\'00\' WHERE rev = 1 AND hero_id = ?', 'couldn\'t read the earlier version' ],
+			[ 'missing', 'DELETE FROM hero_revisions WHERE rev = 1 AND hero_id = ?', 'changed too much since this page loaded it' ]
+		])('keeps the hero and a copy of the save, and tells the player (%s)', async (reason, damage, because) => {
+			const { saveFromIpad, laptop, tables, rejected } = await setupHero(`hero-${reason}`);
+			t.db.prepare(damage).run(`hero-${reason}`);
+			const before = tables();
+			events.length = 0;
+			t.logLines.length = 0;
+
+			const response = await saveFromIpad('Owes Vex 10gp');
+			await saveFromIpad('Owes Vex 10gp');
+			const { message } = await response.json() as { message: string };
+
+			expect(response.status).toBe(409);
+			expect(message).toContain('This save wasn\'t applied');
+			expect(message).toContain(because);
+			expect(message).toContain('The server kept a copy of this version for your GM. Reload the page');
+			expect(tables()).toEqual(before);
+			expect(events).toEqual([]);
+			expect(t.logLines.filter(line => line.includes('rejected'))).toEqual([ expect.stringContaining('kept a copy'), expect.stringContaining('kept a copy') ]);
+			const kept = rejected();
+			expect(kept).toHaveLength(1);
+			expect(kept[0].reason).toBe(reason);
+			expect(JSON.parse(gunzipSync(kept[0].data as Uint8Array).toString('utf8'))).toEqual({ id: `hero-${reason}`, name: 'Brin', state: { staminaDamage: 0, notes: 'Owes Vex 10gp' } });
+
+			// After reloading, the save starts from the current revision
+			const reloaded = await (await t.call(`/data/forgesteel-heroes/hero-${reason}`, laptop)).json();
+			reloaded.data.state.notes = 'Owes Vex 10gp';
+			expect((await t.putHero(await access(aliceIpad), reloaded.data)).status).toBe(204);
+		});
+
+		it('says so if it couldn\'t keep a copy', async () => {
+			const { saveFromIpad, tables } = await setupHero('hero-unkept');
+			t.db.exec('DELETE FROM hero_revisions WHERE rev = 1 AND hero_id = \'hero-unkept\'');
+			t.db.exec('CREATE TRIGGER disk_full BEFORE INSERT ON hero_rejected_saves BEGIN SELECT RAISE(ABORT, \'disk full\'); END');
+			const before = tables();
+			t.logLines.length = 0;
+
+			const response = await saveFromIpad('Owes Vex 10gp');
+			t.db.exec('DROP TRIGGER disk_full');
+			const { message } = await response.json() as { message: string };
+
+			expect(response.status).toBe(409);
+			expect(message).toContain('couldn\'t keep a copy of it either, so write down your changes');
+			expect(message).not.toContain('for your GM');
+			expect(tables()).toEqual(before);
+			expect(t.logLines).toContainEqual(expect.stringContaining('couldn\'t keep a copy: disk full'));
+		});
 	});
 
 	it('rejects a hero whose id does not match the URL', async () => {

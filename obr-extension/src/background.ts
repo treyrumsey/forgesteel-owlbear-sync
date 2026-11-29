@@ -441,6 +441,7 @@ const connectHub = (next: Connection | null) => {
 
 const REJECTIONS: Record<string, string> = {
 	'base-gone': 'the hero has changed a lot in Forge Steel since this token was updated',
+	'history-damaged': 'the server couldn\'t read the hero\'s earlier version; check the hero in Forge Steel',
 	'invalid': 'Forge Steel can\'t hold that value',
 	'unknown-hero': 'the hero is no longer in the Sync Steel room',
 	'rate-limited': 'too many edits at once; try again in a moment',

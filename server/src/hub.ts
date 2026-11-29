@@ -1,7 +1,7 @@
+import { type HeroRow, HistoryError, type SaveHeroResult } from './store/heroes.ts';
 import type { WSContext, WSEvents } from 'hono/ws';
 import { describeSave, stampHero } from './routes/warehouse.ts';
 import { readEditId, readPatch } from './token-patch.ts';
-import type { HeroRow } from './store/heroes.ts';
 import { HttpError } from './http.ts';
 import type { JsonObject } from './json.ts';
 import type { ServerEvent } from './events.ts';
@@ -32,7 +32,8 @@ import type { WebSocketLike } from '@hono/node-server';
 // on the token as syncedRev, and (Phase 5) sends edits made on the token against it:
 // obr → server  { type: 'patch', heroId, baseRev, editId, values?, conditions? }   (token-patch.ts)
 // server → obr  { type: 'ack', editId, rev, summaryRev }   saved as rev; wait for a summary at summaryRev or later
-// server → obr  { type: 'reject', editId, reason }         invalid, rate-limited, unknown-hero, base-gone
+// server → obr  { type: 'reject', editId, reason }         invalid, rate-limited, unknown-hero, base-gone,
+//                                                         history-damaged
 //
 // Close codes: 4000 no hello in time, 4001 not (or no longer) a device in the room, 4003 this server can't
 // compute summaries, 4008 replaced by a newer connection, 4029 too many failed attempts, 1009 message too big.
@@ -371,8 +372,23 @@ export const createHub = (s: Services, overrides: Partial<HubOptions> = {}) => {
 			reject('unknown-hero');
 			return;
 		}
+		// Damaged history gets an answer too, or the extension would wait for one. Nothing has been saved.
+		const rejectHistory = (error: unknown) => {
+			if (!(error instanceof HistoryError)) {
+				throw error;
+			}
+			s.log(`  error: Owlbear edit ${editId} rejected: ${error.message}`);
+			reject(error.problem === 'damaged' ? 'history-damaged' : 'base-gone');
+		};
+
 		// The revision may have been pruned (each hero keeps its last 100), or predate the hero's re-creation
-		const base = parsed.baseRev >= row.created_rev ? s.heroes.getRevisionData(member.roomId, row.id, parsed.baseRev) : undefined;
+		let base: JsonObject | undefined;
+		try {
+			base = parsed.baseRev >= row.created_rev ? s.heroes.getRevisionData(member.roomId, row.id, parsed.baseRev) : undefined;
+		} catch (error) {
+			rejectHistory(error);
+			return;
+		}
 		if (!base) {
 			reject('base-gone');
 			return;
@@ -386,14 +402,20 @@ export const createHub = (s: Services, overrides: Partial<HubOptions> = {}) => {
 			return;
 		}
 
-		const result = s.heroes.save({
-			roomId: member.roomId,
-			id: row.id,
-			ownerSeatId: row.seat_id,
-			data: incoming,
-			stampRev: parsed.baseRev,
-			writer: { seatId: member.seatId, deviceId: member.deviceId, sid: null, source: 'device' }
-		});
+		let result: SaveHeroResult;
+		try {
+			result = s.heroes.save({
+				roomId: member.roomId,
+				id: row.id,
+				ownerSeatId: row.seat_id,
+				data: incoming,
+				stampRev: parsed.baseRev,
+				writer: { seatId: member.seatId, deviceId: member.deviceId, sid: null, source: 'device' }
+			});
+		} catch (error) {
+			rejectHistory(error);
+			return;
+		}
 		s.log(`  Owlbear edit ${editId}:${describeSave(row.id, incoming, result).slice(1)}`);
 		if (result.changed) {
 			s.events.emit({ type: 'hero.changed', roomId: member.roomId, heroId: row.id, seatId: row.seat_id, rev: result.rev, sid: null, deviceId: member.deviceId, merged: result.merged, source: 'device' });

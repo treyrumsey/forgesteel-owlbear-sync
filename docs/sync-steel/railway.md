@@ -65,6 +65,21 @@ railway up --service fs-web --ci -m "<summary>"   # or --service api
 
 Each deploy restarts the service. The api is down for a few seconds (it has a volume, so deployments can't overlap); deploy outside play sessions.
 
+## Going back to before a migration
+
+Before each migration, the api copies its database to `/data/snapshots-live/before-migration-v<N>.db`, where N is the schema version in the copy. Only the newest one is kept. An older build can't start on a migrated database, so it needs this copy. **If you can fix the problem in a new build, do that instead.**
+
+**This loses every change made since the copy:** heroes, homebrew, session data, and any seats, devices or codes added or changed. It also needs access to the volume's files, such as `railway ssh`, which needs an SSH key on the Railway account. **That isn't set up, and these steps haven't been tried on Railway. Check that you can reach the files before relying on them.**
+
+1. **Ask everyone to stop.** Close Forge Steel and Owlbear on every device. Download a GM export if the api still works, to keep a record of the newer changes.
+2. **Keep the current database.** Don't change or delete `/data/sync-steel-live.db`, or its `-wal` and `-shm` files.
+3. **Copy** the recovery file to a new name, such as `/data/sync-steel-recovered.db`. Don't use the original: a newer build would migrate it as soon as it started.
+4. **Point the api to it without deploying:** `railway variable set DATABASE_PATH=/data/sync-steel-recovered.db --service api --skip-deploys`
+5. **Deploy the matching build:** check out the last commit before the migration, then follow [Deploying by hand](#deploying-by-hand). Don't redeploy the newer build, or it will migrate the copy again. Revert the migration on `main` before merging anything else, because merging deploys `main`.
+6. **Reload every device before anyone edits.** Devices may have newer revision numbers than the recovered database. Until they reload, their saves could be based on the wrong revision and replace or mix up heroes. Reload every Owlbear client too.
+
+If the api **stops before migrating** because the copy failed, the database hasn't been changed. Its log says why, such as a full volume. Fix that, then redeploy.
+
 ## Resetting the api's database
 
 **This empties every room for the app. Take a GM export first if anything matters.**

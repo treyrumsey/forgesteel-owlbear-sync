@@ -1,7 +1,7 @@
+import { type Migration, getSchemaVersion, loadMigrations, migrate } from './db/migrate.ts';
 import { closeSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { migrate } from './db/migrate.ts';
 import { openDatabase } from './db/database.ts';
 import { tmpdir } from 'node:os';
 
@@ -17,6 +17,7 @@ export interface SnapshotOptions {
 }
 
 const SNAPSHOT_FILE = /^sync-steel-(\d{4}-\d{2}-\d{2})\.db$/;
+const BEFORE_MIGRATION_FILE = /^before-migration-v\d+\.db$/;
 const PARTIAL_SUFFIX = '.partial';
 const CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -54,13 +55,54 @@ export const withUpgradedCopy = <T>(path: string, work: (db: DatabaseSync) => T)
 	}
 };
 
+// Writes a copy of the database under a temporary name, and renames it once it's complete and on disk, so an
+// interrupted copy is never mistaken for a real one
+const writeCopy = (db: DatabaseSync, path: string) => {
+	const partial = `${path}${PARTIAL_SUFFIX}`;
+	rmSync(partial, { force: true });
+	try {
+		// VACUUM INTO writes a consistent, compacted copy while the database stays in use
+		db.prepare('VACUUM INTO ?').run(partial);
+		const fd = openSync(partial, 'r+');
+		try {
+			fsyncSync(fd);
+		} finally {
+			closeSync(fd);
+		}
+		renameSync(partial, path);
+	} catch (error) {
+		rmSync(partial, { force: true });
+		throw error;
+	}
+};
+
+// Null for a new database, or one that's up to date (or newer, which migrate() refuses)
+export const pendingMigration = (db: DatabaseSync, migrations: Migration[] = loadMigrations()) => {
+	const version = getSchemaVersion(db);
+	const latest = migrations.at(-1)?.version ?? 0;
+	return (version > 0) && (version < latest) ? { from: version, to: latest } : null;
+};
+
+// The database as it was before a migration, for going back to the build from before it (railway.md). It's
+// named for the schema version it holds, and only the newest is kept. It isn't listed or removed with the
+// snapshots. If this throws, don't migrate.
+export const copyBeforeMigration = (db: DatabaseSync, dir: string) => {
+	mkdirSync(dir, { recursive: true });
+	const name = `before-migration-v${getSchemaVersion(db)}.db`;
+	const path = join(dir, name);
+	writeCopy(db, path);
+	readdirSync(dir)
+		.filter(file => BEFORE_MIGRATION_FILE.test(file) && (file !== name))
+		.forEach(file => rmSync(join(dir, file), { force: true }));
+	return path;
+};
+
 export const createSnapshotter = (options: SnapshotOptions) => {
 	const now = options.now ?? Date.now;
 	const log = options.log ?? (() => undefined);
 
 	// At most one snapshot per UTC day, named for that day; older ones beyond `keep` are removed.
-	// The copy is written under a temporary name and renamed once it's complete and on disk,
-	// so an interrupted copy is never mistaken for that day's snapshot, and the next check retries.
+	// If a copy fails or is interrupted, the next check retries.
 	const snapshotIfDue = () => {
 		const name = `sync-steel-${new Date(now()).toISOString().slice(0, 10)}.db`;
 		mkdirSync(options.dir, { recursive: true });
@@ -72,21 +114,7 @@ export const createSnapshotter = (options: SnapshotOptions) => {
 		}
 
 		const path = join(options.dir, name);
-		const partial = `${path}${PARTIAL_SUFFIX}`;
-		try {
-			// VACUUM INTO writes a consistent, compacted copy while the database stays in use
-			options.db.prepare('VACUUM INTO ?').run(partial);
-			const fd = openSync(partial, 'r+');
-			try {
-				fsyncSync(fd);
-			} finally {
-				closeSync(fd);
-			}
-			renameSync(partial, path);
-		} catch (error) {
-			rmSync(partial, { force: true });
-			throw error;
-		}
+		writeCopy(options.db, path);
 
 		const removed = listSnapshots(options.dir).slice(0, -options.keep);
 		removed.forEach(old => rmSync(join(options.dir, old), { force: true }));

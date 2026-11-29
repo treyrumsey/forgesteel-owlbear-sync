@@ -135,7 +135,7 @@ export const createServices = (options: ServiceOptions): Services => {
 	return {
 		db: options.db,
 		rooms: createRoomStore(options.db, nowIso),
-		heroes: createHeroStore(options.db, now, retention),
+		heroes: createHeroStore(options.db, now, retention, options.log),
 		homebrew: createHomebrewStore(options.db, nowIso),
 		seatData: createSeatDataStore(options.db, nowIso),
 		events: options.events ?? createEventBus(),
