@@ -1,5 +1,5 @@
+import { PRUNE_REVISIONS_SQL, createHeroStore } from './heroes.ts';
 import { describe, expect, it } from 'vitest';
-import { createHeroStore } from './heroes.ts';
 import { createRoomStore } from './rooms.ts';
 import { migrate } from '../db/migrate.ts';
 import { openDatabase } from '../db/database.ts';
@@ -39,6 +39,16 @@ describe('hero revision retention', () => {
 
 		// Rev 4 was day 1's checkpoint, but day 1 is now outside the 2-day window
 		expect(kept()).toEqual([ 6, 8, 9, 10 ]);
+	});
+
+	it('finds each day\'s last revision from the index, without reading every revision', () => {
+		const db = openDatabase(':memory:');
+		migrate(db);
+
+		const plan = db.prepare(`EXPLAIN QUERY PLAN ${PRUNE_REVISIONS_SQL}`).all({ room: 'room', hero: 'kalla', latest: 200, keepLast: 100, cutoff: '2026-08-03' });
+
+		const details = plan.map(step => String(step.detail));
+		expect(details).toContainEqual(expect.stringMatching(/^SEARCH d USING COVERING INDEX hero_revisions_day \(room_id=\? AND hero_id=\? AND <expr>=\?/));
 	});
 
 	it('stores each revision compressed, and returns the hero as it was', () => {
