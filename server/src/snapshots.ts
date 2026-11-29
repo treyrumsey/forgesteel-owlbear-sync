@@ -1,6 +1,9 @@
-import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmSync } from 'node:fs';
-import type { DatabaseSync } from 'node:sqlite';
+import { closeSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
+import { migrate } from './db/migrate.ts';
+import { openDatabase } from './db/database.ts';
+import { tmpdir } from 'node:os';
 
 // Daily copies of the whole database on the same volume, for rolling back a bad change to everything.
 // They don't survive losing the volume: the GM export is the copy outside Railway.
@@ -22,6 +25,32 @@ export const listSnapshots = (dir: string) => {
 		return readdirSync(dir).filter(name => SNAPSHOT_FILE.test(name)).sort();
 	} catch {
 		return [];
+	}
+};
+
+// A snapshot keeps the schema it was taken with, but the server's queries need the current one. This runs
+// `work` on a temporary copy that's been migrated, and never changes the file itself. VACUUM INTO rather
+// than a file copy, because a database that's in use can have its latest changes in its -wal file.
+export const withUpgradedCopy = <T>(path: string, work: (db: DatabaseSync) => T): T => {
+	const dir = mkdtempSync(join(tmpdir(), 'sync-steel-upgraded-'));
+	try {
+		const copy = join(dir, 'copy.db');
+		const source = new DatabaseSync(path, { readOnly: true });
+		try {
+			source.prepare('VACUUM INTO ?').run(copy);
+		} finally {
+			source.close();
+		}
+
+		const db = openDatabase(copy);
+		try {
+			migrate(db);
+			return work(db);
+		} finally {
+			db.close();
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 };
 

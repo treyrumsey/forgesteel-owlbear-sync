@@ -4,15 +4,14 @@ import { buildRoomExport, importRoom, parseRoomExport } from '../room-export.ts'
 import { generateDeviceToken, generateJoinCode, normalizeJoinCode } from '../secrets.ts';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { limitBody, stampHero } from './warehouse.ts';
+import { listSnapshots, withUpgradedCopy } from '../snapshots.ts';
 import { requireDevice, requireGm } from './auth.ts';
 import type { Context } from 'hono';
-import { DatabaseSync } from 'node:sqlite';
 import type { HeroRow } from '../store/heroes.ts';
 import { Hono } from 'hono';
 import type { JsonObject } from '../json.ts';
 import type { RoomExport } from '../room-export.ts';
 import { join } from 'node:path';
-import { listSnapshots } from '../snapshots.ts';
 import { randomUUID } from 'node:crypto';
 
 const MAX_IMPORT_JSON_BYTES = 200 * 1024 * 1024;
@@ -228,18 +227,15 @@ export const gmRoutes = (s: Services) => {
 			throw fail(404, 'There\'s no snapshot for that date');
 		}
 
-		const db = new DatabaseSync(join(s.snapshotDir, name), { readOnly: true });
-		try {
+		const payload = withUpgradedCopy(join(s.snapshotDir, name), db => {
 			const snapshot = createServices({ db: db, secrets: s.secrets, now: s.now });
 			if (!snapshot.rooms.getRoom(principal.roomId)) {
 				throw fail(404, 'This room isn\'t in that snapshot');
 			}
-			const payload = buildRoomExport(snapshot, principal.roomId);
-			s.rooms.audit({ roomId: principal.roomId, seatId: principal.seatId, deviceId: principal.deviceId, action: 'room.snapshot-exported', detail: { date: date } });
-			return sendExport(c, payload, `${date}-snapshot`).response;
-		} finally {
-			db.close();
-		}
+			return buildRoomExport(snapshot, principal.roomId);
+		});
+		s.rooms.audit({ roomId: principal.roomId, seatId: principal.seatId, deviceId: principal.deviceId, action: 'room.snapshot-exported', detail: { date: date } });
+		return sendExport(c, payload, `${date}-snapshot`).response;
 	});
 
 	// Accepts the export file as downloaded (gzipped) or plain JSON. ?dryRun=1 reports what would change.

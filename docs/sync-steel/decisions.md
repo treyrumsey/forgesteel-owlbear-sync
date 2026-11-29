@@ -526,6 +526,11 @@ The project was called "Table Link". It's now **Sync Steel**:
 | **Daily snapshots:** `VACUUM INTO /data/snapshots/sync-steel-YYYY-MM-DD.db`, keeping the last 14 | Rolling back the whole room. The GM exports the room from a snapshot (`GET /gm/snapshots/:date/export`) and imports it, so no SSH access is needed |
 | GM export (current data, gzipped JSON) and import (dry run first; never deletes) | The copy outside Railway; also a restore into a new room |
 
+**Snapshots keep the schema they were taken with,** so the server never queries one directly. It migrates a temporary copy and exports from that (`withUpgradedCopy` in `server/src/snapshots.ts`); the snapshot itself isn't changed. `export-room.ts` does the same.
+- **Why:** until 29 Nov 2026 the server ran its current queries on the snapshot itself. Migration 003 added a column those queries need, so snapshots from before it failed with a 500 (seen on 27 Nov).
+- **Why `VACUUM INTO` and not a file copy:** `export-room.ts` may be given a database that's in use, whose latest changes can still be in its `-wal` file.
+- **Tests** restore a snapshot from every schema version, so a new migration can't break this unnoticed.
+
 **What snapshots don't cover:** they live on the same volume, so they don't survive losing it; the GM export covers that.
 
 **If you upgrade to Pro:** turn on Railway's schedules with one API call:
