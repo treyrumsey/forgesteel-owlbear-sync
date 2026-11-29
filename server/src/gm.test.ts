@@ -1,9 +1,11 @@
 import { type TestServer, startTestServer } from './test-support.ts';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { loadMigrations, migrate } from './db/migrate.ts';
 import { createSnapshotter } from './snapshots.ts';
 import { gunzipSync } from 'node:zlib';
 import { join } from 'node:path';
 import { mkdtempSync } from 'node:fs';
+import { openDatabase } from './db/database.ts';
 import { tmpdir } from 'node:os';
 
 let t: TestServer;
@@ -212,6 +214,34 @@ describe('GM snapshot restore', () => {
 		expect(missing.status).toBe(404);
 		expect(exported.headers.get('content-disposition')).toContain('sync-steel-thursday-group-2026-11-22-snapshot.json.gz');
 		expect(imported.summary.heroes).toEqual({ created: 0, updated: 1, unchanged: 0, skipped: 0 });
+		expect(kalla.data.state).toEqual({ staminaDamage: 2 });
+	});
+
+	// Snapshots outlive migrations, so every schema a snapshot could have must still restore
+	it.each(loadMigrations().map(migration => migration.version))('restores a snapshot taken at schema version %i', async version => {
+		await t.close();
+		const dir = mkdtempSync(join(tmpdir(), 'sync-steel-gm-old-snapshots-'));
+		t = await startTestServer({ snapshotDir: dir });
+		room = await t.createRoom('Thursday group');
+		gm = (await t.connect(room.deviceToken)).access_token;
+		const alice = await player('Alice');
+		await t.putHero(alice.access, { id: 'kalla', name: 'Kalla', state: { staminaDamage: 50 } });
+		const old = openDatabase(join(dir, 'source.db'));
+		migrate(old, loadMigrations().slice(0, version));
+		old.prepare('INSERT INTO rooms (id, name, join_code_hash, gm_key_hash, created_at, code_rotated_at) VALUES (?, ?, ?, ?, ?, ?)').run(room.room.id, 'Thursday group', 'code', 'key', 'x', 'x');
+		old.prepare('INSERT INTO seats (id, room_id, name, is_gm, created_at) VALUES (?, ?, ?, 0, ?)').run(alice.seat.id, room.room.id, 'Alice', 'x');
+		old.prepare('INSERT INTO heroes (room_id, id, seat_id, data, hash, rev, created_rev, updated_at) VALUES (?, ?, ?, ?, ?, 1, 1, ?)')
+			.run(room.room.id, 'kalla', alice.seat.id, JSON.stringify({ id: 'kalla', name: 'Kalla', state: { staminaDamage: 2 } }), 'hash', 'x');
+		createSnapshotter({ db: old, dir: dir, keep: 14, now: () => t.clock.now }).snapshotIfDue();
+		old.close();
+
+		const exported = await t.call('/gm/snapshots/2026-11-22/export', gm);
+		const file = Buffer.from(await exported.arrayBuffer());
+		const imported = await (await t.call('/gm/import', gm, { method: 'POST', body: file, headers: { 'Content-Type': 'application/gzip' } })).json();
+		const kalla = await (await t.call('/data/forgesteel-heroes/kalla', alice.access)).json();
+
+		expect(exported.status).toBe(200);
+		expect(imported.summary.heroes).toMatchObject({ updated: 1 });
 		expect(kalla.data.state).toEqual({ staminaDamage: 2 });
 	});
 });

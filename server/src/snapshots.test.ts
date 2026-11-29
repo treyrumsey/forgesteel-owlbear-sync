@@ -1,10 +1,10 @@
-import { createSnapshotter, listSnapshots } from './snapshots.ts';
-import { describe, expect, it } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createSnapshotter, listSnapshots, withUpgradedCopy } from './snapshots.ts';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { getSchemaVersion, loadMigrations, migrate } from './db/migrate.ts';
 import { createServices } from './services.ts';
 import { gunzipSync } from 'node:zlib';
 import { join } from 'node:path';
-import { migrate } from './db/migrate.ts';
 import { openDatabase } from './db/database.ts';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -84,5 +84,79 @@ describe('database snapshots', () => {
 		expect(result.stderr).toContain('Exported room "Thursday group": 1 seats, 1 heroes, 0 homebrew');
 		expect(payload).toMatchObject({ format: 'sync-steel-room-export', room: { name: 'Thursday group' } });
 		expect(payload.heroes[0].data.state).toEqual({ staminaDamage: 5 });
+	});
+});
+
+describe('withUpgradedCopy', () => {
+	afterEach(() => {
+		vi.unstubAllEnvs();
+	});
+
+	// Temporary copies go in a folder of their own, so a test can check that it's empty afterwards
+	const setupOld = () => {
+		const dir = mkdtempSync(join(tmpdir(), 'sync-steel-upgrade-'));
+		const temp = join(dir, 'temp');
+		mkdirSync(temp);
+		vi.stubEnv('TMPDIR', temp);
+		const live = openDatabase(join(dir, 'live.db'));
+		migrate(live, loadMigrations().slice(0, 1));
+		live.exec('INSERT INTO rooms (id, name, join_code_hash, gm_key_hash, created_at, code_rotated_at) VALUES (\'room\', \'Thursday group\', \'code\', \'key\', \'x\', \'x\')');
+		const old = join(dir, 'old.db');
+		live.prepare('VACUUM INTO ?').run(old);
+		return { live: live, livePath: join(dir, 'live.db'), old: old, temp: temp };
+	};
+
+	it('migrates a copy, leaving the file as it was and no copy behind', () => {
+		const { old, temp } = setupOld();
+		const before = readFileSync(old);
+
+		const seen = withUpgradedCopy(old, db => ({ version: getSchemaVersion(db), copies: readdirSync(temp).length }));
+
+		expect(seen).toEqual({ version: loadMigrations().length, copies: 1 });
+		expect(readFileSync(old).equals(before)).toBe(true);
+		expect(readdirSync(temp)).toEqual([]);
+	});
+
+	it('leaves no copy behind when the work, or opening the file, fails', () => {
+		const { old, temp } = setupOld();
+		const notADatabase = `${old}.txt`;
+		writeFileSync(notADatabase, 'not a database, but long enough for SQLite to read a header from it'.repeat(20));
+
+		expect(() => withUpgradedCopy(old, () => {
+			throw new Error('export failed');
+		})).toThrow('export failed');
+		expect(() => withUpgradedCopy(notADatabase, () => null)).toThrow('not a database');
+		expect(readdirSync(temp)).toEqual([]);
+	});
+
+	it('includes changes a database in use still has in its -wal file', () => {
+		const { live, livePath } = setupOld();
+		live.exec('PRAGMA wal_autocheckpoint = 0');
+		live.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+		live.exec('UPDATE rooms SET name = \'Friday group\'');
+
+		const name = withUpgradedCopy(livePath, db => db.prepare('SELECT name FROM rooms').get()?.name);
+
+		expect(readFileSync(`${livePath}-wal`).length).toBeGreaterThan(0);
+		expect(name).toBe('Friday group');
+		expect(getSchemaVersion(live)).toBe(1);
+	});
+
+	it('lets export-room.ts read an old snapshot, and leaves no copy behind if no room matches', () => {
+		const { old, temp } = setupOld();
+		const run = (room: string) => spawnSync(process.execPath, [ 'src/tools/export-room.ts', old, room, '--base64' ], {
+			cwd: new URL('..', import.meta.url),
+			encoding: 'utf8',
+			env: { ...process.env, TMPDIR: temp }
+		});
+
+		const exported = run('thursday group');
+		const missing = run('sunday group');
+
+		expect(exported.status).toBe(0);
+		expect(JSON.parse(gunzipSync(Buffer.from(exported.stdout, 'base64')).toString('utf8')).room.name).toBe('Thursday group');
+		expect(missing.status).toBe(1);
+		expect(missing.stderr).toContain('No room matches');
+		expect(readdirSync(temp)).toEqual([]);
 	});
 });

@@ -145,7 +145,7 @@ Join codes are 10 Crockford base32 characters shown as `XXXXX-XXXXX`. They're ca
 | `GET /gm/export` | The whole room as `sync-steel-<room>-<date>.json.gz`. No device tokens or secrets |
 | `POST /gm/import[?dryRun=1]` | Restores an export (gzipped or plain). Seats match by id, then name. Heroes and homebrew are upserted as new revisions. It never deletes |
 | `POST /gm/owlbear` | Creates the room's Owlbear token → `{ deviceId, token }`, shown once. It's a device in the GM seat with `kind: "owlbear"` (migration 003): it's listed and disconnected like a device, the hub sends it summaries only, and `/connect` refuses it, so it can't use the Warehouse API. A new one disconnects the previous one |
-| `GET /gm/snapshots`, `GET /gm/snapshots/{date}/export` | Lists the daily snapshots, and exports this room from one, ready for `POST /gm/import` |
+| `GET /gm/snapshots`, `GET /gm/snapshots/{date}/export` | Lists the daily snapshots, and exports this room from one, ready for `POST /gm/import`. A snapshot from before a migration works too: the export reads a temporary, migrated copy |
 
 **Limits:**
 - request bodies: heroes 5 MB, homebrew and session data 20 MB, imports 50 MB, everything else 64 KB;
@@ -222,5 +222,5 @@ npx eslint server/src
   - explicit `.ts` extensions on relative imports.
 
   `main.test.ts` starts `node src/main.ts` for real to catch violations.
-- **Migrations:** add a new numbered `.sql` file to change the schema; never edit one that has shipped. A server refuses to start on a newer schema, so once a migration has deployed, don't roll the api back to a build from before it: fix forward instead.
+- **Migrations:** add a new numbered `.sql` file to change the schema; never edit one that has shipped. A server refuses to start on a newer schema, so once a migration has deployed, don't roll the api back to a build from before it: fix forward instead. Old snapshots are migrated each time they're restored, so keep migrations quick, and make sure they work on any older data.
 - **Dependencies:** install with `npm install --prefix server …`, never into the root `package.json`. Avoid packages that compile on install (`ignore-scripts=true`).
