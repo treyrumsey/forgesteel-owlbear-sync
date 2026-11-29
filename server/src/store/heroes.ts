@@ -72,6 +72,19 @@ export interface Retention {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+// Keeps the latest revisions, and each day's last one within the daily window. The subquery runs for each
+// older revision, so it relies on the hero_revisions_day index (migration 004).
+export const PRUNE_REVISIONS_SQL = `
+	DELETE FROM hero_revisions AS r
+	WHERE r.room_id = :room AND r.hero_id = :hero AND r.rev <= :latest - :keepLast
+	AND NOT (
+		r.created_at >= :cutoff
+		AND r.rev = (
+			SELECT MAX(d.rev) FROM hero_revisions AS d
+			WHERE d.room_id = r.room_id AND d.hero_id = r.hero_id AND substr(d.created_at, 1, 10) = substr(r.created_at, 1, 10)
+		)
+	)`;
+
 export const createHeroStore = (db: DatabaseSync, now: () => number, retention: Retention) => {
 	const iso = (ms: number) => new Date(ms).toISOString();
 
@@ -93,16 +106,7 @@ export const createHeroStore = (db: DatabaseSync, now: () => number, retention: 
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		listRevisions: db.prepare('SELECT rev, hash, source, seat_id, device_id, sid, created_at FROM hero_revisions WHERE room_id = ? AND hero_id = ? ORDER BY rev DESC'),
 		getRevision: db.prepare('SELECT data FROM hero_revisions WHERE room_id = ? AND hero_id = ? AND rev = ?'),
-		pruneRevisions: db.prepare(`
-			DELETE FROM hero_revisions AS r
-			WHERE r.room_id = :room AND r.hero_id = :hero AND r.rev <= :latest - :keepLast
-			AND NOT (
-				r.created_at >= :cutoff
-				AND r.rev = (
-					SELECT MAX(d.rev) FROM hero_revisions AS d
-					WHERE d.room_id = r.room_id AND d.hero_id = r.hero_id AND substr(d.created_at, 1, 10) = substr(r.created_at, 1, 10)
-				)
-			)`),
+		pruneRevisions: db.prepare(PRUNE_REVISIONS_SQL),
 		getSessionWrite: db.prepare('SELECT rev, data FROM hero_session_writes WHERE room_id = ? AND hero_id = ? AND sid = ?'),
 		putSessionWrite: db.prepare(`
 			INSERT INTO hero_session_writes (room_id, hero_id, sid, rev, data, updated_at) VALUES (?, ?, ?, ?, ?, ?)

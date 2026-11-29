@@ -478,6 +478,8 @@ The project was called "Table Link". It's now **Sync Steel**:
 
 **Speed:** the database choice doesn't affect how fast updates appear. A commit takes under 5 ms either way; the deliberate debounce windows (report §4.8) and Owlbear's propagation account for nearly all the delay.
 
+**Revision pruning needs its index:** every save prunes the hero's old revisions, looking up each day's last one. Without an index, SQLite read through every revision's gzipped hero to reach its date, so saves slowed as history grew: from about 4 ms with 13 session days to 31 ms with 95 (measured locally, 29 Nov 2026). Migration `004-revision-day-index.sql` keeps them at about 3.5 ms, and the same revisions are kept. A test checks that the pruning query uses it.
+
 ### HTTP layer: Hono
 
 **Decision:** Hono on `@hono/node-server`, both pure JS. `@hono/node-server` 2.x has WebSocket support built in. (Phase 3 found it needs the `ws` package as its server; see [above](#the-ws-package-in-server).)

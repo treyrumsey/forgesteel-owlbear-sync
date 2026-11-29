@@ -222,5 +222,5 @@ npx eslint server/src
   - explicit `.ts` extensions on relative imports.
 
   `main.test.ts` starts `node src/main.ts` for real to catch violations.
-- **Migrations:** add a new numbered `.sql` file to change the schema; never edit one that has shipped.
+- **Migrations:** add a new numbered `.sql` file to change the schema; never edit one that has shipped. A server refuses to start on a newer schema, so once a migration has deployed, don't roll the api back to a build from before it: fix forward instead.
 - **Dependencies:** install with `npm install --prefix server …`, never into the root `package.json`. Avoid packages that compile on install (`ignore-scripts=true`).
