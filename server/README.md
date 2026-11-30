@@ -44,7 +44,8 @@ To connect the fork: open the **Sync Steel** page (footer button) in `npm start`
 | `TRUST_PROXY` | off | Read the client IP from `X-Real-IP` (Railway sets it) for rate limits |
 | `MAX_ROOMS` | `10` | Room creation is open, so the server holds at most this many rooms |
 | `ACCESS_TOKEN_TTL_SECONDS`, `REFRESH_TOKEN_TTL_SECONDS` | 15 minutes, 90 days | Token lifetimes |
-| `REVISION_KEEP_LAST`, `REVISION_DAILY_DAYS` | `100`, `90` | Each hero keeps its last N revisions, plus each day's last revision for this many days |
+| `REVISION_KEEP_LAST`, `REVISION_DAILY_DAYS` | `100`, `90` | Each hero keeps its last N revisions, plus each day's last revision for this many days. Its 3 restore points are kept as well |
+| `EDIT_DAY_TIME_ZONE` | `America/New_York` | The time zone for edit days, which decide when a hero gets a restore point (`src/edit-days.ts`). The server won't start if it isn't a valid time zone name |
 | `SNAPSHOT_DIR`, `SNAPSHOT_KEEP` | `snapshots/` next to the database, `14` | Daily whole-database copies, and the copy made before a migration (`before-migration-v<N>.db`, which isn't counted). `SNAPSHOT_KEEP=0` turns both off. If the copy before a migration fails, the server stops without migrating |
 | `DEV_SEED` | off | Create the Dev room. Refused in production |
 | `SUMMARY_MODULE` | `server/build/hero-summary.mjs` | The hero summary bundle. Required in production: the server won't start without it |
@@ -70,7 +71,7 @@ Behaviour details:
 - An expired access token gets `401 {"msg":"Token has expired"}`, which triggers Forge Steel's refresh and retry.
 - PUTs return `204`, or `400` when the id doesn't match the URL.
 - A player's PUT to another seat's hero gets `403`.
-- A hero PUT gets `409` if it needs a merge and its base is damaged or no longer kept. The hero doesn't change and no event is sent. The server keeps what was sent in `hero_rejected_saves` (the newest 5 per hero), and the message says whether that worked. There's no API to read these copies yet.
+- A hero PUT gets `409` if it needs a merge and its base is damaged or no longer kept. The hero doesn't change and no event is sent. The server keeps what was sent in `hero_rejected_saves` (the newest 5 per hero), and the message says whether that worked. The GM can list and restore these copies (below).
 - Deletes are soft.
 
 **Sync Steel additions to heroes:**
@@ -81,7 +82,7 @@ Behaviour details:
   - **Base:** the copy's stamp, or this session's own last save if newer ([finding 2](../docs/sync-steel/spike-results.md#2-the-stamp-alone-is-not-a-safe-merge-base)). After a merged save, the session's base is what it sent.
   - **Logging:** each save logs its stamp, session and base revisions, and whether it was merged.
 - **Revision records:** each revision stores the session id (`sid`), device, seat and source.
-- **Compact history** (`src/store/hero-packing.ts`): `heroes.data` is always the whole hero. In `hero_revisions` and `hero_session_writes`, a row with a `body_hash` holds only `state` and the heroic resource values; the rest is in `hero_bodies`. A row without one holds the whole hero, as all rows did before migration 005. The rebuilt hero's hash is checked on every write and read. Use the store (`getRevisionData`) rather than reading `data` directly. See [decisions.md](../docs/sync-steel/decisions.md#compact-hero-history-and-saves-rejected-instead-of-replaced-29-nov-2026).
+- **Compact history** (`src/store/hero-packing.ts`): `heroes.data` is always the whole hero. In `hero_revisions` and `hero_session_writes`, a row with a `body_hash` holds only `state` and the heroic resource values; the rest is in `hero_bodies`. A row without one holds the whole hero, as all rows did before migration 005. The rebuilt hero's hash is checked on every write and read. Restore points (rows with a `restore_point_for`) are always whole. Use the store (`getRevisionData`) rather than reading `data` directly. See [decisions.md](../docs/sync-steel/decisions.md#compact-hero-history-and-saves-rejected-instead-of-replaced-29-nov-2026).
 - **Idempotent delete:** deleting a hero that's already deleted (and was visible to the caller) returns `204`, so a device can apply a delete made elsewhere through Forge Steel's own `deleteHero`.
 - **Events:** each committed change emits `hero.changed` or `hero.deleted`, and a GM disconnecting a device emits `device.revoked` (`src/events.ts`). The live hub listens to them.
 
@@ -141,8 +142,9 @@ Join codes are 10 Crockford base32 characters shown as `XXXXX-XXXXX`. They're ca
 | `PATCH /gm/seats/{id}` | `{ name }`: renames a seat |
 | `DELETE /gm/devices/{id}` | Revokes a device, effective at its next request |
 | `GET /gm/heroes/deleted` | Lists soft-deleted heroes |
-| `GET /gm/heroes/{id}/revisions[/{rev}]` | Lists a hero's kept revisions, or shows one. A damaged revision gets `409`, and one that isn't kept gets `404`, here and when restoring |
-| `POST /gm/heroes/{id}/restore` | `{ rev }` restores a revision as a new revision; `{}` brings back a deleted hero |
+| `GET /gm/heroes/{id}/revisions[/{rev}]` | Lists a hero's kept revisions, or shows one. If one is a restore point, `restorePointFor` is the edit day it comes before; otherwise it's `null` |
+| `GET /gm/heroes/{id}/rejected[/{rejectedId}]` | Lists the hero's kept rejected saves as `{ id, reason, seatId, deviceId, createdAt }`, newest first, or shows one as it was sent |
+| `POST /gm/heroes/{id}/restore` | `{ rev }` restores a revision and `{ rejectedId }` restores a rejected save, each as a new revision. Send only one. `{}` brings back a deleted hero. A damaged copy gets `409`, and one that isn't kept (or belongs to another hero or room) gets `404`, here and when shown |
 | `GET /gm/audit?limit=` | Joins, revocations, code rotations, deletes, restores, exports and imports |
 | `GET /gm/export` | The whole room as `sync-steel-<room>-<date>.json.gz`. No device tokens or secrets |
 | `POST /gm/import[?dryRun=1]` | Restores an export (gzipped or plain). Seats match by id, then name. Heroes and homebrew are upserted as new revisions. It never deletes |
@@ -157,7 +159,8 @@ Join codes are 10 Crockford base32 characters shown as `XXXXX-XXXXX`. They're ca
 
 | Problem | Fix |
 |---|---|
-| One hero was edited or deleted by mistake | `GET /gm/heroes/{id}/revisions`, then `POST /gm/heroes/{id}/restore` |
+| One hero was edited by mistake, or a save was rejected | Sync Steel page → **Restore a hero**. With the API, use `GET /gm/heroes/{id}/revisions` or `/rejected`, then `POST /gm/heroes/{id}/restore` |
+| A hero was deleted by mistake | `GET /gm/heroes/deleted`, then `POST /gm/heroes/{id}/restore` with `{}` |
 | The whole room needs rolling back | `GET /gm/snapshots/{date}/export`, then `POST /gm/import?dryRun=1`, then the same without `dryRun` |
 | A migration went wrong | [Going back to before a migration](../docs/sync-steel/railway.md#going-back-to-before-a-migration). This loses every change made since |
 | The volume or the Railway project is lost | Create a room, then import the latest GM export into it. Players join again with the new code and pick their seats |
@@ -211,6 +214,7 @@ npx eslint server/src
 | `src/routes/` | Auth and Warehouse, rooms, GM |
 | `src/store/` | SQL for rooms, seats and devices; heroes and their compact history; homebrew; seat data |
 | `src/db/` | Opening the database, migrations, and `migrations/NNN-name.sql` |
+| `src/edit-days.ts` | The edit-day rule |
 | `src/room-export.ts` | Export and import |
 | `src/snapshots.ts` | Daily snapshots, the copy before a migration, and reading older snapshots |
 | `src/hub.ts` | The live hub: whole heroes for Forge Steel devices, summaries for Owlbear |

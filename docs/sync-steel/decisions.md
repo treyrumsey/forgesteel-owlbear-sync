@@ -2,6 +2,30 @@
 
 Decisions that change or refine the [research report](./forgesteel-owlbear-sync-report.md), newest first. Each says what was decided, why, and what it replaced. Setup and current state are in [SETUP.md](./SETUP.md).
 
+## Hero restore points and the GM's restore screen (30 Nov 2026)
+
+**Decision** (migration `006-restore-points.sql`): each hero keeps **3 restore points**, one from before each of its last 3 edit days. They're stored as whole heroes, so a damaged shared body can't affect them. The last 100 revisions, and each day's last one for 90 days, are still kept in the compact format.
+
+**Edit days** (`server/src/edit-days.ts`) group changes into play sessions, so a game that runs past midnight counts as one. The first change starts an edit day, named for its local date. A later change starts a new one if its date is after that, and either:
+- nothing has changed for 6 hours; or
+- its date is at least 2 days later, so nonstop play still ends a day.
+
+The new date is compared with the date the edit day **started**, not the date of its last change. After a game from 6 PM on 1 December to 1 AM on 2 December, a change at 8 PM on 2 December starts a new edit day. Edit days never go back to an earlier date, such as after a time zone change. The time zone is `EDIT_DAY_TIME_ZONE`, which defaults to `America/New_York`. Daily revisions still use UTC dates.
+
+**Making one:** only a change counts, not a save that changes nothing. When a hero's edit day changes, the server does this in the same transaction as the save:
+1. **Mark the previous revision** as the new day's restore point, and store it whole from `heroes.data`.
+2. **Release any beyond the newest 3,** and make them compact again. Otherwise, whole copies would build up in the 90-day history. A damaged one is released without changing its data, so it can't stop a save.
+
+- **If the main hero doesn't match its newest revision's hash:** a device's save is rejected. **A GM restore or an import still goes ahead,** with no restore point and a logged warning, because it may be what fixes the hero.
+- **No backfill:** heroes get their first restore point the next time their edit day changes. Revisions from before migration 006 use their date in the configured time zone.
+
+**The GM's screen** (Sync Steel page → **Restore a hero**): choose a hero, then a restore point, a rejected save or an older revision. Compare it with the current hero before confirming. Restoring adds a new revision, is logged in the audit log, and reaches connected devices that can see the hero. Deleted heroes can still only be restored through the API.
+- **Rejected saves** have their own API routes. A restore takes either `rev` or `rejectedId`, and only finds copies from that hero and room.
+- **What's compared:** name, class, level, stamina, recoveries, surges, heroic resource and conditions. The dialog says that a restore replaces the whole hero.
+- **Missing data is never shown as 0.** Forge Steel skips any part of a hero it can't read, so a class with no features would show `0 / 0` stamina. `HeroRestoreLogic` reads each part itself and checks the numbers. If anything fails, the screen says it can't summarize that version, but the GM can still restore it. **If upstream changes the parts `HeroLogic.getFeatures` reads, update `checkFeatures` to match.**
+
+**Measured locally with generated data:** restore points add 0.25–0.33 MB to a table with 5 heroes. The standard test's revisions went from 1.02 to 1.27 MB, about 90% less than the original 12.85 MB. Ordinary and merged save times are about the same. The first save of an edit day takes about 10 ms (median), compared with about 4 ms for later saves.
+
 ## Compact hero history, and saves rejected instead of replaced (29 Nov 2026)
 
 Each save used to store another whole gzipped hero (15–22 KB), although play usually changes only `state` or a heroic resource value. Revisions and merge copies were about 96% of each daily snapshot.
@@ -19,7 +43,7 @@ Each save used to store another whole gzipped hero (15–22 KB), although play u
 
 **Decision: a save whose base is missing or damaged is rejected.** A save with a missing base used to replace the hero, which could undo another device's changes.
 - **Only merges:** this covers device saves that need a merge and whose base belongs to this copy of the hero. New heroes, saves with no base, bases from before a re-creation, imports and restores work as before.
-- **Forge Steel** gets a `409` that says why and asks the player to reload. Forge Steel doesn't keep a rejected edit in its loaded hero, so the server keeps what was sent in `hero_rejected_saves` (the newest 5 per hero, without repeating the newest). If that fails too, the message says so. **No GM screen or API for these copies exists yet;** they're the next change.
+- **Forge Steel** gets a `409` that says why and asks the player to reload. Forge Steel doesn't keep a rejected edit in its loaded hero, so the server keeps what was sent in `hero_rejected_saves` (the newest 5 per hero, without repeating the newest). If that fails too, the message says so. The GM can [compare and restore them](#hero-restore-points-and-the-gms-restore-screen-30-nov-2026) (since 30 Nov 2026).
 - **Owlbear** gets `base-gone` or `history-damaged`. Before this, reading damaged history threw an error in the socket handler. `@hono/node-server` logged it, but the edit never got an answer.
 - **GM tools** get a `409` for a damaged revision, and still get a `404` for one that isn't kept.
 
@@ -568,7 +592,7 @@ The project was called "Table Link". It's now **Sync Steel**:
 
 | Layer | Covers |
 |---|---|
-| Hero revisions (last 100 per hero, plus each day's last for 90 days) and soft deletes | Undoing a bad edit or delete for one hero, from the GM API |
+| Hero revisions (last 100 per hero, each day's last for 90 days, and 3 [restore points](#hero-restore-points-and-the-gms-restore-screen-30-nov-2026)) and soft deletes | Undoing a bad edit to one hero on the Sync Steel page, or a delete from the GM API |
 | **Daily snapshots:** `VACUUM INTO /data/snapshots/sync-steel-YYYY-MM-DD.db`, keeping the last 14 | Rolling back the whole room. The GM exports the room from a snapshot (`GET /gm/snapshots/:date/export`) and imports it, so no SSH access is needed |
 | **Pre-migration copy:** `before-migration-v<N>.db` in the snapshot folder, where N is the schema version it holds. Only the newest is kept (since 29 Nov 2026) | Going back to the build from before a migration, [by hand](./railway.md#going-back-to-before-a-migration). If the copy fails, the server stops without migrating. With snapshots off, it warns and migrates without a copy |
 | GM export (current data, gzipped JSON) and import (dry run first; never deletes) | The copy outside Railway; also a restore into a new room |

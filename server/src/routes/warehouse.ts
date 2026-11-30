@@ -30,7 +30,7 @@ export const describeSave = (id: string, data: JsonObject, result: SaveHeroResul
 };
 
 const REJECTED_BECAUSE: Record<HistoryProblem, string> = {
-	damaged: 'the server couldn\'t read the earlier version it needs to combine your changes with the latest hero',
+	damaged: 'the server couldn\'t read a version of the hero that it needs to save your changes safely',
 	missing: 'the hero has changed too much since this page loaded it to combine your changes with the latest hero'
 };
 

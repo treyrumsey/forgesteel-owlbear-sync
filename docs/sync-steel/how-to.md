@@ -33,10 +33,8 @@ Your hero wasn't changed, and neither was anyone else's work on it. The server c
 
 1. **Read the rest of the message.** If it says the server **couldn't** keep a copy, write down what you changed before you reload.
 2. **Reload the page** before you change anything else, so you have the latest hero.
-3. Make your changes again, and check that they save.
-4. **If it keeps happening, tell the GM.**
-
-Usually, the server keeps a copy of the rejected version. The GM can't open those copies yet; a screen for that is planned.
+3. Make your changes again, and check that they save. If that would be a lot of work and the server kept a copy, **ask the GM before changing the hero again**. They can [restore that version](#restoring-a-hero), but it would replace any changes made since.
+4. **If it keeps happening, tell the GM.** They may need to restore an earlier version of the hero.
 
 In Owlbear, a similar problem shows "edit not saved in Forge Steel", and the token goes back to the server's values. The server doesn't keep a copy of these edits. Make the change in Forge Steel instead.
 
@@ -68,10 +66,27 @@ They're on the **Sync Steel** page on any GM device. The GM sees every player's 
 - **Backups → Download export:** a copy of the whole room (every seat, hero and homebrew sourcebook) as a `.json.gz` file. **Download one after each session** and keep it somewhere outside the server. The page warns when the last export is more than a week old.
 - **Backups → Restore from an export:** pick an export file. You'll see what would change before anything does. A restore never deletes anything, and heroes added since the export stay.
 - **Daily snapshots:** the server keeps a copy of each of the last 14 days. **Restore…** works like restoring an export.
+- **Restore a hero:** go back to an earlier version of one hero. See [below](#restoring-a-hero).
 - **Join code → New join code:** if the code was lost or shared too widely. Devices that already joined stay signed in.
 - **Seats and devices:**
   - rename a seat by clicking the pencil next to its name;
   - **Disconnect** a lost or old device. Its seat and heroes stay, and the player can join again.
+
+### Restoring a hero
+
+Use this when one hero goes wrong, or to recover a save that wasn't applied. The rest of the room doesn't change. Pause changes to that hero until you finish.
+
+1. On the **Sync Steel** page, open **Restore a hero** and choose the hero.
+2. Find the version you want:
+   - **Restore points** ("Before Dec 4, 2026"): the hero as it was before each of the last 3 days it changed. A game that runs past midnight counts as one day. A hero gets its first one when it changes on a new day.
+   - **Saves that weren't applied:** up to 5 rejected versions, exactly as the player's device sent them. **Restoring one also replaces any changes made since.**
+   - **More history:** other saved versions, usually the last 100 and one a day for 90 days.
+3. Tap **Compare…** to see both versions side by side, with differences in bold. It shows only the main stats, **but restoring replaces the whole hero**, including notes, inventory and abilities. If it can't compare them, you can still restore that version, but check the hero afterwards.
+4. Tap **Restore**, or **Cancel** to leave the hero as it is. Connected devices get the restored hero right away. Ask the player to close and reopen the hero editor or any open panels before changing anything.
+
+The version you replaced stays in the hero's history, so you can switch back.
+
+To bring back a **deleted** hero, use the [API](../../server/README.md#restoring-data). This screen only lists heroes that haven't been deleted.
 
 ### Owlbear
 

@@ -106,6 +106,83 @@ describe('GM endpoints', () => {
 		expect(hero.data).toMatchObject({ state: { staminaDamage: 30 }, _syncSteel: { rev: 2 } });
 	});
 
+	it('show which revisions are restore points, and restore one', async () => {
+		const alice = await player('Alice');
+		await t.putHero(alice.access, { id: 'kalla', name: 'Kalla', state: { staminaDamage: 0 } });
+		t.clock.now += 24 * 60 * 60 * 1000;
+		const access = (await t.connect(alice.deviceToken)).access_token;
+		const gmAccess = (await t.connect(room.deviceToken)).access_token;
+		await t.putHero(access, { id: 'kalla', name: 'Kalla', state: { staminaDamage: 30 }, _syncSteel: { rev: 1 } });
+
+		const revisions = await (await t.call('/gm/heroes/kalla/revisions', gmAccess)).json();
+		const restored = await (await t.post('/gm/heroes/kalla/restore', { rev: 1 }, gmAccess)).json();
+
+		expect(revisions.data.map((r: { rev: number, restorePointFor: string | null }) => [ r.rev, r.restorePointFor ])).toEqual([ [ 2, null ], [ 1, '2026-11-23' ] ]);
+		expect(restored).toEqual({ rev: 3, changed: true });
+	});
+
+	describe('with a rejected save', () => {
+		let alice: Awaited<ReturnType<typeof player>>;
+		const events: { type: string, source?: string }[] = [];
+
+		beforeEach(async () => {
+			alice = await player('Alice');
+			await t.putHero(alice.access, { id: 'kalla', name: 'Kalla', state: { staminaDamage: 0 } });
+			await t.putHero(alice.access, { id: 'vex', name: 'Vex' });
+			const seat = t.services.rooms.getSeat(alice.seat.id)!;
+			t.services.heroes.keepRejected({ roomId: room.room.id, heroId: 'kalla', seatId: seat.id, deviceId: 'phone', data: { id: 'kalla', name: 'Kalla', state: { staminaDamage: 12 } }, reason: 'missing' });
+			events.length = 0;
+			t.services.events.on(event => events.push(event));
+		});
+
+		it('list it, show it, and restore it as a new revision that\'s audited and sent to devices', async () => {
+			const list = await (await t.call('/gm/heroes/kalla/rejected', gm)).json();
+			const none = await (await t.call('/gm/heroes/vex/rejected', gm)).json();
+			const shown = await (await t.call('/gm/heroes/kalla/rejected/1', gm)).json();
+			const restored = await (await t.post('/gm/heroes/kalla/restore', { rejectedId: 1 }, gm)).json();
+			const audit = await (await t.call('/gm/audit?limit=1', gm)).json();
+			const hero = await (await t.call('/data/forgesteel-heroes/kalla', alice.access)).json();
+
+			expect(list).toEqual({ data: [ { id: 1, reason: 'missing', seatId: alice.seat.id, deviceId: 'phone', createdAt: '2026-11-22T12:00:00.000Z' } ] });
+			expect(none).toEqual({ data: [] });
+			expect(shown).toEqual({ data: { id: 'kalla', name: 'Kalla', state: { staminaDamage: 12 } } });
+			expect(restored).toEqual({ rev: 2, changed: true });
+			expect(audit.data[0]).toMatchObject({ action: 'hero.restored', detail: { heroId: 'kalla', fromRejectedId: 1, rev: 2 } });
+			expect(hero.data.state).toEqual({ staminaDamage: 12 });
+			expect(events).toEqual([ expect.objectContaining({ type: 'hero.changed', heroId: 'kalla', source: 'restore' }) ]);
+		});
+
+		it('refuse one from another hero or room, or one that\'s damaged', async () => {
+			const other = await t.createRoom('Friday group');
+			const otherGm = (await t.connect(other.deviceToken)).access_token;
+			await t.putHero(otherGm, { id: 'kalla', name: 'Their Kalla' });
+			const tryAll = async (heroId: string, token: string) => [
+				(await t.call(`/gm/heroes/${heroId}/rejected/1`, token)).status,
+				(await t.post(`/gm/heroes/${heroId}/restore`, { rejectedId: 1 }, token)).status
+			];
+
+			expect(await tryAll('vex', gm)).toEqual([ 404, 404 ]);
+			expect(await tryAll('kalla', otherGm)).toEqual([ 404, 404 ]);
+			expect(await (await t.call('/gm/heroes/kalla/rejected', otherGm)).json()).toEqual({ data: [] });
+			expect(await tryAll('kalla', alice.access)).toEqual([ 403, 403 ]);
+			expect((await t.call('/gm/heroes/kalla/rejected', alice.access)).status).toBe(403);
+			expect((await t.call('/gm/heroes/nobody/rejected', gm)).status).toBe(404);
+			t.db.exec('UPDATE hero_rejected_saves SET data = x\'00\'');
+			expect(await tryAll('kalla', gm)).toEqual([ 409, 409 ]);
+			expect((await (await t.call('/data/forgesteel-heroes/kalla', gm)).json()).data._syncSteel.rev).toBe(1);
+		});
+
+		it.each([
+			[ 'both a revision and a rejected save', { rev: 1, rejectedId: 1 }, 400 ],
+			[ 'neither, for a hero that isn\'t deleted', {}, 400 ],
+			[ 'a rejected save id that isn\'t a number', { rejectedId: '1' }, 404 ],
+			[ 'a rejected save that isn\'t there', { rejectedId: 9 }, 404 ]
+		])('refuse to restore %s', async (_name, body, status) => {
+			expect((await t.post('/gm/heroes/kalla/restore', body, gm)).status).toBe(status);
+			expect((await (await t.call('/data/forgesteel-heroes/kalla', gm)).json()).data._syncSteel.rev).toBe(1);
+		});
+	});
+
 	it('bring back a deleted hero', async () => {
 		const alice = await player('Alice');
 		await t.putHero(alice.access, { id: 'kalla', name: 'Kalla' });

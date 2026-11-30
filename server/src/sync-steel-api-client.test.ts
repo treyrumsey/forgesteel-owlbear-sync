@@ -136,6 +136,38 @@ describe('SyncSteelDeviceApi GM tools', () => {
 		await expect(gm.gmRoom()).resolves.toMatchObject({ room: { name: 'Thursday group' } });
 	});
 
+	it('lists a hero\'s restore points and rejected saves, and shows and restores them', async () => {
+		const { alice, gm } = await setUp();
+		const server = t as TestServer;
+		const save = async (damage: number, rev?: number) => {
+			const token = (await server.connect(alice.deviceToken)).access_token;
+			const hero = { id: 'hero 1', name: 'Kalla', state: { staminaDamage: damage }, ...(rev ? { _syncSteel: { rev: rev } } : {}) };
+			return server.call('/data/forgesteel-heroes/hero%201', token, { method: 'PUT', body: JSON.stringify(hero) });
+		};
+		expect((await save(1)).status).toBe(204);
+		server.clock.now += 24 * 60 * 60 * 1000;
+		expect((await save(2, 1)).status).toBe(204);
+		// A new session, still on rev 1, which is no longer readable
+		server.db.exec('UPDATE hero_revisions SET data = x\'00\' WHERE rev = 1');
+		expect((await save(9, 1)).status).toBe(409);
+
+		const revisions = await gm.listHeroRevisions('hero 1');
+		const rejected = await gm.listRejectedSaves('hero 1');
+
+		expect(revisions.map(r => [ r.rev, r.current, r.restorePointFor ])).toEqual([ [ 2, true, null ], [ 1, false, '2026-11-23' ] ]);
+		expect(rejected).toEqual([ { id: 1, reason: 'damaged', seatId: alice.seat.id, deviceId: expect.any(String), createdAt: '2026-11-23T12:00:00.000Z' } ]);
+		await expectApiError(gm.getHeroCopy('hero 1', { rev: 1 }), 409, 'That revision is damaged');
+		await expectApiError(gm.restoreHero('hero 1', { rev: 1 }), 409, 'That revision is damaged');
+		expect(await gm.getHeroCopy('hero 1', { rev: 2 })).toMatchObject({ state: { staminaDamage: 2 } });
+		expect(await gm.getHeroCopy('hero 1', { rejectedId: 1 })).toEqual({ id: 'hero 1', name: 'Kalla', state: { staminaDamage: 9 } });
+		expect(await gm.restoreHero('hero 1', { rejectedId: 1 })).toEqual({ rev: 3, changed: true });
+		expect(await gm.restoreHero('hero 1', { rejectedId: 1 })).toEqual({ rev: 3, changed: false });
+		expect(await gm.getHero('hero 1')).toMatchObject({ state: { staminaDamage: 9 }, _syncSteel: { rev: 3 } });
+		const player = new SyncSteelDeviceApi(server.base, alice.deviceToken);
+		await expectApiError(player.restoreHero('hero 1', { rev: 2 }), 403);
+		await expectApiError(player.listRejectedSaves('hero 1'), 403);
+	});
+
 	it('exports, dry-runs an import, imports, and exports a snapshot', async () => {
 		const { alice, gm } = await setUp();
 		const server = t as TestServer;

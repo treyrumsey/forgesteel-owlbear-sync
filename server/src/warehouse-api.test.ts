@@ -236,7 +236,7 @@ describe('Warehouse API: data', () => {
 		};
 
 		it.each([
-			[ 'damaged', 'UPDATE hero_revisions SET data = x\'00\' WHERE rev = 1 AND hero_id = ?', 'couldn\'t read the earlier version' ],
+			[ 'damaged', 'UPDATE hero_revisions SET data = x\'00\' WHERE rev = 1 AND hero_id = ?', 'couldn\'t read a version of the hero that it needs' ],
 			[ 'missing', 'DELETE FROM hero_revisions WHERE rev = 1 AND hero_id = ?', 'changed too much since this page loaded it' ]
 		])('keeps the hero and a copy of the save, and tells the player (%s)', async (reason, damage, because) => {
 			const { saveFromIpad, laptop, tables, rejected } = await setupHero(`hero-${reason}`);
