@@ -166,6 +166,8 @@ export const createHeroStore = (
 	db: DatabaseSync,
 	now: () => number,
 	retention: Retention,
+	// Called in the same transaction as each change (store/activity.ts)
+	recordChange: () => void,
 	log: (line: string) => void = () => undefined,
 	timeZone = DEFAULT_EDIT_DAY_TIME_ZONE
 ) => {
@@ -438,6 +440,7 @@ export const createHeroStore = (
 		});
 		sql.pruneSessionWrites.run(roomId, id, iso(nowMs - (retention.sessionDays * DAY_MS)));
 		sql.pruneBodies.run({ room: roomId, hero: id });
+		recordChange();
 
 		return { changed: true, rev: rev, previousRev: live ? live.rev : 0, ...bases, merged: merged, conflicts: conflicts, warning: warning };
 	});
@@ -453,6 +456,7 @@ export const createHeroStore = (
 		}
 		sql.insertRejected.run(roomId, heroId, input.seatId, input.deviceId, input.reason, hash, iso(now()), zip(input.data));
 		sql.pruneRejected.run({ room: roomId, hero: heroId });
+		recordChange();
 	});
 
 	return {
@@ -472,6 +476,7 @@ export const createHeroStore = (
 			if (deleted) {
 				sql.clearSessionWrites.run(roomId, id);
 				sql.pruneBodies.run({ room: roomId, hero: id });
+				recordChange();
 			}
 			return deleted;
 		}),

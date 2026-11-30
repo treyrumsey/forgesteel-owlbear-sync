@@ -261,7 +261,7 @@ export const gmRoutes = (s: Services) => {
 		return response;
 	});
 
-	// The server's daily copies of the database. Exporting this room from one gives a file the import below restores.
+	// The server's copies of the database, by edit day. Exporting this room from one gives a file the import below restores.
 	app.get('/gm/snapshots', c => {
 		const dates = s.snapshotDir ? listSnapshots(s.snapshotDir).map(name => name.slice('sync-steel-'.length, -'.db'.length)) : [];
 		return c.json({ data: dates.reverse().map(date => ({ date: date })) });

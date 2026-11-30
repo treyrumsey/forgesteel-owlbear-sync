@@ -2,6 +2,44 @@
 
 Decisions that change or refine the [research report](./forgesteel-owlbear-sync-report.md), newest first. Each says what was decided, why, and what it replaced. Setup and current state are in [SETUP.md](./SETUP.md).
 
+## Database copies after play: 3 edit days and 2 weekly (30 Nov 2026)
+
+**Decision** (migration `007-activity.sql`, `server/src/snapshots.ts`): the server copies the whole database after play, instead of every day. It keeps the newest 3 copies, plus one from each of 2 earlier weeks. This replaces 14 daily copies, which were made even when nothing had changed.
+
+**When:** the server checks when it starts, then every hour. If something has changed since the last copy, it makes a new one when either:
+- nothing has changed for 6 hours; or
+- changes have been waiting for 24 hours, so nonstop play is still copied.
+
+**After play, not before the next change:** the copy has the same data, but the first save doesn't wait for it, and the latest session is protected sooner. SQLite also can't run `VACUUM INTO` inside a save's transaction.
+
+**One copy per [edit day](#hero-restore-points-and-the-gms-restore-screen-30-nov-2026):** the file is `sync-steel-<edit day>.db`, so a game that runs past midnight is under the day it started. A later copy from the same edit day safely replaces it. The whole server shares one edit day, so a change in any room counts.
+
+**A known gap:** checks are hourly, so a copy can be made up to an hour after it's due. If someone makes a change during that time and it starts a new edit day, the earlier day doesn't get its own copy of that point. The next copy includes both days' changes. If the changed hero was already in the room, it still gets its restore point.
+
+**Tracking changes** (`server/src/store/activity.ts`): a one-row table stores the latest change, its edit day, and when the oldest change not yet copied was made (`dirty_since`).
+- **In the same transaction:** `recordChange` runs with each change, so an undone change, such as an import dry run, isn't recorded. It throws outside a transaction, so a forgotten one fails its tests. Every store needs it.
+- **What counts:** changes to heroes, homebrew, seat data, rooms, join codes, seats and devices (joining or being disconnected), and kept rejected saves.
+- **What doesn't:** last-used and last-export times, audit entries alone, and saves that change nothing. Saving the same session or hidden sourcebooks again no longer rewrites them.
+- **Crashes:** `dirty_since` is cleared only after the copy is in place, so after a crash or failed copy, the next check makes it again.
+
+**Which copies are kept** (`chooseSnapshots`): the newest 3. From the rest, it ignores any from the newest copy's ISO week (Monday to Sunday), then keeps the newest from each of the 2 latest weeks. Weekly copies are existing files kept for longer, so they need no extra copying.
+- **Weekly play** keeps the last 5 sessions. With Monday, Wednesday and Friday play, the oldest copy is usually 2 to 3 weeks old.
+- **Other copies are removed only after a new one succeeds,** and it never removes the copy it just made. Old daily snapshots have UTC dates, so one could look newer.
+- **Settings:** `SNAPSHOT_KEEP` (3; 0 turns copies off) and `SNAPSHOT_KEEP_WEEKLY` (2).
+
+**The first start with migration 007** makes a copy right away, then applies the same rule to the old daily snapshots. In a test with 14 of them, 5 copies were left. GMs who want the others should download them first.
+
+**Measured locally with generated data:** 13 weeks of play on Mondays, Wednesdays and Fridays, with 5 heroes per table. This used the real save code and scheduler, and includes restore points and merge copies.
+
+| | One copy | All 5 kept | Before: 14 daily copies (estimate) | Time to make a copy |
+|---|---|---|---|---|
+| One table | 2.3 MB | 11.2 MB | 0.24 GB | 9 ms (15 ms at most) |
+| Ten tables | 21.4 MB | 102.9 MB | 2.4 GB | 39 ms (49 ms at most) |
+
+- **About 95–96% less space.** The five copies are a little larger than the planned 9.5 MB and 95 MB. Homebrew and session data would add to these sizes, as would more build edits or longer notes. Production times will differ, and other requests wait while a copy is made.
+- **Both kinds of copy were restored** through the real server, and the hero checked matched its copy exactly. Save times didn't change noticeably.
+- **The live file won't shrink.** SQLite reuses the space that older history frees. Copies leave out that free space, so they get smaller as older history is removed.
+
 ## Hero restore points and the GM's restore screen (30 Nov 2026)
 
 **Decision** (migration `006-restore-points.sql`): each hero keeps **3 restore points**, one from before each of its last 3 edit days. They're stored as whole heroes, so a damaged shared body can't affect them. The last 100 revisions, and each day's last one for 90 days, are still kept in the compact format.
@@ -593,7 +631,7 @@ The project was called "Table Link". It's now **Sync Steel**:
 | Layer | Covers |
 |---|---|
 | Hero revisions (last 100 per hero, each day's last for 90 days, and 3 [restore points](#hero-restore-points-and-the-gms-restore-screen-30-nov-2026)) and soft deletes | Undoing a bad edit to one hero on the Sync Steel page, or a delete from the GM API |
-| **Daily snapshots:** `VACUUM INTO /data/snapshots/sync-steel-YYYY-MM-DD.db`, keeping the last 14 | Rolling back the whole room. The GM exports the room from a snapshot (`GET /gm/snapshots/:date/export`) and imports it, so no SSH access is needed |
+| **Snapshots:** `VACUUM INTO` `sync-steel-<edit day>.db` in the snapshot folder after play. The newest 3 are kept, plus [one from each of 2 earlier weeks](#database-copies-after-play-3-edit-days-and-2-weekly-30-nov-2026) (since 30 Nov 2026; before that, 14 daily ones) | Rolling back the whole room. The GM exports the room from a snapshot (`GET /gm/snapshots/:date/export`) and imports it, so no SSH access is needed |
 | **Pre-migration copy:** `before-migration-v<N>.db` in the snapshot folder, where N is the schema version it holds. Only the newest is kept (since 29 Nov 2026) | Going back to the build from before a migration, [by hand](./railway.md#going-back-to-before-a-migration). If the copy fails, the server stops without migrating. With snapshots off, it warns and migrates without a copy |
 | GM export (current data, gzipped JSON) and import (dry run first; never deletes) | The copy outside Railway; also a restore into a new room |
 

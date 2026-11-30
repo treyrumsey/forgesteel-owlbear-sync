@@ -512,7 +512,7 @@ Constraints:
 > **Decided 22 Nov 2026: no extra services for backups.** The original design added an S3-compatible bucket, an encryption key and a cron service. Railway's built-in scheduled backups plus a GM export cover the same risks with no new accounts, keys or services. The bucket stays an optional later upgrade.
 
 > **Phase 1 finding (22 Nov 2026, [decisions](./decisions.md#durability-railway-backups-need-a-pro-workspace)):** Railway's volume backups, manual or scheduled, **need a Pro workspace**, and this one isn't Pro.
-> - **Replacement:** the server writes a daily `VACUUM INTO` snapshot of the database to the volume and keeps the last 14. The GM can export the room from any snapshot and import it.
+> - **Replacement:** the server writes a daily `VACUUM INTO` snapshot of the database to the volume and keeps the last 14. (Since 30 Nov 2026, it copies after play, and keeps the newest 3 plus one from each of 2 earlier weeks: see [decisions](./decisions.md#database-copies-after-play-3-edit-days-and-2-weekly-30-nov-2026).) The GM can export the room from any snapshot and import it.
 > - **Off-site copy:** the GM export is still the copy outside Railway.
 > - **On upgrading to Pro:** the Railway schedules can be turned on with one API call.
 

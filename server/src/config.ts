@@ -21,6 +21,7 @@ export interface ServerConfig {
 	// Null when snapshots are off
 	snapshotDir: string | null;
 	snapshotKeep: number;
+	snapshotKeepWeekly: number;
 	// The hero summary bundle (server/src/summary.ts)
 	summaryModule: string;
 }
@@ -90,7 +91,7 @@ export const loadConfig = (env: Env): { config: ServerConfig, warnings: string[]
 		throw new Error('DATABASE_PATH must be set to a file on the volume, such as /data/sync-steel.db');
 	}
 
-	const snapshotKeep = integer(env, 'SNAPSHOT_KEEP', 14, 0);
+	const snapshotKeep = integer(env, 'SNAPSHOT_KEEP', 3, 0);
 	const snapshotDir = ((databasePath === ':memory:') || (snapshotKeep === 0))
 		? null
 		: env.SNAPSHOT_DIR?.trim() || join(dirname(databasePath), 'snapshots');
@@ -126,6 +127,7 @@ export const loadConfig = (env: Env): { config: ServerConfig, warnings: string[]
 			editDayTimeZone: editDayTimeZone,
 			snapshotDir: snapshotDir,
 			snapshotKeep: snapshotKeep,
+			snapshotKeepWeekly: integer(env, 'SNAPSHOT_KEEP_WEEKLY', 2, 0),
 			summaryModule: env.SUMMARY_MODULE?.trim() || DEFAULT_SUMMARY_MODULE
 		},
 		warnings: warnings

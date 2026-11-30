@@ -4,7 +4,7 @@ The backend for the Sync Steel fork (report §4.3–4.5, decisions in [decisions
 - a Forge Steel Warehouse-compatible API;
 - rooms, seats and revocable device tokens;
 - hero revisions;
-- GM tools: restore, audit, export and import, and daily snapshots;
+- GM tools: restore, audit, export and import, and database snapshots;
 - live sync (Phase 3): the three-way hero merge and the WebSocket hub at `GET /live`;
 - hero summaries for the Owlbear extension (Phase 4), over the same hub.
 
@@ -45,8 +45,8 @@ To connect the fork: open the **Sync Steel** page (footer button) in `npm start`
 | `MAX_ROOMS` | `10` | Room creation is open, so the server holds at most this many rooms |
 | `ACCESS_TOKEN_TTL_SECONDS`, `REFRESH_TOKEN_TTL_SECONDS` | 15 minutes, 90 days | Token lifetimes |
 | `REVISION_KEEP_LAST`, `REVISION_DAILY_DAYS` | `100`, `90` | Each hero keeps its last N revisions, plus each day's last revision for this many days. Its 3 restore points are kept as well |
-| `EDIT_DAY_TIME_ZONE` | `America/New_York` | The time zone for edit days, which decide when a hero gets a restore point (`src/edit-days.ts`). The server won't start if it isn't a valid time zone name |
-| `SNAPSHOT_DIR`, `SNAPSHOT_KEEP` | `snapshots/` next to the database, `14` | Daily whole-database copies, and the copy made before a migration (`before-migration-v<N>.db`, which isn't counted). `SNAPSHOT_KEEP=0` turns both off. If the copy before a migration fails, the server stops without migrating |
+| `EDIT_DAY_TIME_ZONE` | `America/New_York` | The time zone for edit days, which decide when a hero gets a restore point and name the database copies (`src/edit-days.ts`). The server won't start if it isn't a valid time zone name |
+| `SNAPSHOT_DIR`, `SNAPSHOT_KEEP`, `SNAPSHOT_KEEP_WEEKLY` | `snapshots/` next to the database, `3`, `2` | Whole-database copies: the newest 3, plus one from each of 2 earlier weeks. One is made after 6 hours without changes, or once changes have waited for 24 hours. Checks run at startup and every hour. The folder also holds the copy made before a migration (`before-migration-v<N>.db`, which isn't counted). `SNAPSHOT_KEEP=0` turns both off. If the copy before a migration fails, the server stops without migrating |
 | `DEV_SEED` | off | Create the Dev room. Refused in production |
 | `SUMMARY_MODULE` | `server/build/hero-summary.mjs` | The hero summary bundle. Required in production: the server won't start without it |
 
@@ -149,7 +149,7 @@ Join codes are 10 Crockford base32 characters shown as `XXXXX-XXXXX`. They're ca
 | `GET /gm/export` | The whole room as `sync-steel-<room>-<date>.json.gz`. No device tokens or secrets |
 | `POST /gm/import[?dryRun=1]` | Restores an export (gzipped or plain). Seats match by id, then name. Heroes and homebrew are upserted as new revisions. It never deletes |
 | `POST /gm/owlbear` | Creates the room's Owlbear token → `{ deviceId, token }`, shown once. It's a device in the GM seat with `kind: "owlbear"` (migration 003): it's listed and disconnected like a device, the hub sends it summaries only, and `/connect` refuses it, so it can't use the Warehouse API. A new one disconnects the previous one |
-| `GET /gm/snapshots`, `GET /gm/snapshots/{date}/export` | Lists the daily snapshots, and exports this room from one, ready for `POST /gm/import`. A snapshot from before a migration works too: the export reads a temporary, migrated copy |
+| `GET /gm/snapshots`, `GET /gm/snapshots/{date}/export` | Lists the snapshots by edit day, and exports this room from one, ready for `POST /gm/import`. A snapshot from before a migration works too: the export reads a temporary, migrated copy |
 
 **Limits:**
 - request bodies: heroes 5 MB, homebrew and session data 20 MB, imports 50 MB, everything else 64 KB;
@@ -216,7 +216,8 @@ npx eslint server/src
 | `src/db/` | Opening the database, migrations, and `migrations/NNN-name.sql` |
 | `src/edit-days.ts` | The edit-day rule |
 | `src/room-export.ts` | Export and import |
-| `src/snapshots.ts` | Daily snapshots, the copy before a migration, and reading older snapshots |
+| `src/store/activity.ts` | Tracks changes that haven't been copied yet. Call `recordChange` in the same transaction as every new kind of change |
+| `src/snapshots.ts` | When to copy the database and which copies to keep, the copy before a migration, and reading older snapshots |
 | `src/hub.ts` | The live hub: whole heroes for Forge Steel devices, summaries for Owlbear |
 | `src/summary.ts` | Loads the hero summary bundle |
 | `src/tools/` | Operator scripts |

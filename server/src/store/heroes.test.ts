@@ -3,6 +3,7 @@ import { PRUNE_BODIES_SQL, PRUNE_REVISIONS_SQL, REJECTED_SAVES_KEPT, RESTORE_POI
 import { describe, expect, it, vi } from 'vitest';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { packHero, unpackHero } from './hero-packing.ts';
+import { createActivityStore } from './activity.ts';
 import { createRoomStore } from './rooms.ts';
 import { migrate } from '../db/migrate.ts';
 import { openDatabase } from '../db/database.ts';
@@ -17,10 +18,11 @@ const setup = (keepLast: number, dailyDays: number) => {
 	migrate(db);
 	const clock = { now: Date.parse('2026-11-01T10:00:00Z') };
 	const logLines: string[] = [];
-	const rooms = createRoomStore(db, () => new Date(clock.now).toISOString());
+	const { recordChange } = createActivityStore(db, () => clock.now);
+	const rooms = createRoomStore(db, () => new Date(clock.now).toISOString(), recordChange);
 	rooms.createRoom({ id: 'room', name: 'Room', joinCodeHash: 'code', gmKeyHash: 'key' });
 	rooms.createSeat({ id: 'seat', roomId: 'room', name: 'Alice', isGm: false });
-	const heroes = createHeroStore(db, () => clock.now, { keepLast: keepLast, dailyDays: dailyDays, sessionDays: 91 }, line => logLines.push(line));
+	const heroes = createHeroStore(db, () => clock.now, { keepLast: keepLast, dailyDays: dailyDays, sessionDays: 91 }, recordChange, line => logLines.push(line));
 	const save = (damage: number) => heroes.save({
 		roomId: 'room',
 		id: 'kalla',

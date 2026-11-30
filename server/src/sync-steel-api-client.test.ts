@@ -189,7 +189,7 @@ describe('SyncSteelDeviceApi GM tools', () => {
 		expect((await gm.gmRoom()).seats.flatMap(s => s.heroes).map(h => h.name)).toEqual([ 'Kalla' ]);
 
 		expect(await gm.listSnapshots()).toEqual([]);
-		createSnapshotter({ db: server.db, dir: dir as string, keep: 14, now: () => server.clock.now }).snapshotIfDue();
+		createSnapshotter({ db: server.db, dir: dir as string, keep: 3, keepWeekly: 2, now: () => server.clock.now + (6 * 60 * 60 * 1000) }).snapshotIfDue();
 		expect(await gm.listSnapshots()).toEqual([ '2026-11-22' ]);
 		const snapshot = await gm.exportSnapshot('2026-11-22');
 		expect(snapshot.filename).toBe('sync-steel-thursday-group-2026-11-22-snapshot.json.gz');

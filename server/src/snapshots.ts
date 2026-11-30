@@ -1,3 +1,5 @@
+import { type ActivityRow, createActivityStore } from './store/activity.ts';
+import { DEFAULT_EDIT_DAY_TIME_ZONE, localDate } from './edit-days.ts';
 import { type Migration, getSchemaVersion, loadMigrations, migrate } from './db/migrate.ts';
 import { closeSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -5,13 +7,17 @@ import { join } from 'node:path';
 import { openDatabase } from './db/database.ts';
 import { tmpdir } from 'node:os';
 
-// Daily copies of the whole database on the same volume, for rolling back a bad change to everything.
-// They don't survive losing the volume: the GM export is the copy outside Railway.
+// Copies of the whole database on the same volume, for rolling back a bad change to everything. One is made
+// after play on each edit day (edit-days.ts), and a few of those are kept longer as weekly copies. They don't
+// survive losing the volume: the GM export is the copy outside Railway.
 
 export interface SnapshotOptions {
 	db: DatabaseSync;
 	dir: string;
+	// How many of the newest copies to keep, and then how many earlier weeks to keep one from
 	keep: number;
+	keepWeekly: number;
+	timeZone?: string;
 	now?: () => number;
 	log?: (line: string) => void;
 }
@@ -19,7 +25,11 @@ export interface SnapshotOptions {
 const SNAPSHOT_FILE = /^sync-steel-(\d{4}-\d{2}-\d{2})\.db$/;
 const BEFORE_MIGRATION_FILE = /^before-migration-v\d+\.db$/;
 const PARTIAL_SUFFIX = '.partial';
-const CHECK_INTERVAL_MS = 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const CHECK_INTERVAL_MS = HOUR_MS;
+const QUIET_MS = 6 * HOUR_MS;
+const MAX_WAIT_MS = 24 * HOUR_MS;
+const DAY_MS = 24 * HOUR_MS;
 
 export const listSnapshots = (dir: string) => {
 	try {
@@ -97,26 +107,71 @@ export const copyBeforeMigration = (db: DatabaseSync, dir: string) => {
 	return path;
 };
 
+// Changes are copied once play has stopped for 6 hours, or after 24 hours if it hasn't. Right after migration
+// 007 there are changes, but no time for them, so they're copied straight away.
+export const isCopyDue = (activity: ActivityRow, now: number) => {
+	if (activity.dirty_since === null) {
+		return false;
+	}
+	return (activity.changed_at === null)
+		|| (now - Date.parse(activity.changed_at) >= QUIET_MS)
+		|| (now - Date.parse(activity.dirty_since) >= MAX_WAIT_MS);
+};
+
+// ISO weeks start on Monday, so a week's Monday identifies it, including across a new year
+const mondayOf = (day: string) => {
+	const at = Date.parse(day);
+	return at - (((new Date(at).getUTCDay() + 6) % 7) * DAY_MS);
+};
+
+// Which days' copies to keep, newest first: the newest few, and then the newest from each of the latest earlier
+// weeks. Any others from the newest copy's week are left out, so a weekly copy is always from an earlier week.
+export const chooseSnapshots = (days: string[], keep: number, keepWeekly: number) => {
+	const newestFirst = [ ...days ].sort().reverse();
+	const newest = newestFirst.slice(0, keep);
+	const weekly = new Map<number, string>();
+	newestFirst.slice(keep)
+		.filter(day => mondayOf(day) !== mondayOf(newestFirst[0]))
+		.forEach(day => {
+			if (!weekly.has(mondayOf(day))) {
+				weekly.set(mondayOf(day), day);
+			}
+		});
+	return [ ...newest, ...[ ...weekly.values() ].slice(0, keepWeekly) ];
+};
+
+const fileFor = (day: string) => `sync-steel-${day}.db`;
+
+const dayOf = (file: string) => SNAPSHOT_FILE.exec(file)?.[1] ?? '';
+
 export const createSnapshotter = (options: SnapshotOptions) => {
 	const now = options.now ?? Date.now;
 	const log = options.log ?? (() => undefined);
+	const timeZone = options.timeZone ?? DEFAULT_EDIT_DAY_TIME_ZONE;
+	const activity = createActivityStore(options.db, now, timeZone);
 
-	// At most one snapshot per UTC day, named for that day; older ones beyond `keep` are removed.
-	// If a copy fails or is interrupted, the next check retries.
+	// Copies the database if it's due, replacing any earlier copy from the same edit day. The changes count as
+	// copied only once the copy is in place, so if it fails or is interrupted at any point, the next check
+	// repeats it. Copies that are no longer needed are removed last, so a failed one never removes any.
 	const snapshotIfDue = () => {
-		const name = `sync-steel-${new Date(now()).toISOString().slice(0, 10)}.db`;
+		const current = activity.get();
 		mkdirSync(options.dir, { recursive: true });
 		readdirSync(options.dir)
 			.filter(file => file.endsWith(PARTIAL_SUFFIX))
 			.forEach(file => rmSync(join(options.dir, file), { force: true }));
-		if (listSnapshots(options.dir).includes(name)) {
+		if (!isCopyDue(current, now())) {
 			return null;
 		}
 
+		const name = fileFor(current.edit_day ?? localDate(now(), timeZone));
 		const path = join(options.dir, name);
 		writeCopy(options.db, path);
+		activity.markCopied();
 
-		const removed = listSnapshots(options.dir).slice(0, -options.keep);
+		// Older daily copies are named for UTC dates, so one can seem newer than the copy just made
+		const copies = listSnapshots(options.dir);
+		const kept = chooseSnapshots(copies.map(dayOf), options.keep, options.keepWeekly).map(fileFor);
+		const removed = copies.filter(file => (file !== name) && !kept.includes(file));
 		removed.forEach(old => rmSync(join(options.dir, old), { force: true }));
 		log(`Snapshot ${path}${removed.length > 0 ? `; removed ${removed.join(', ')}` : ''}`);
 		return path;
