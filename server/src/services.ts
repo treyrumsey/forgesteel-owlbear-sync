@@ -64,6 +64,8 @@ export interface ServiceOptions {
 	trustProxy?: boolean;
 	revisionKeepLast?: number;
 	revisionDailyDays?: number;
+	// Decides when a hero's edit day changes (edit-days.ts)
+	editDayTimeZone?: string;
 	bodyLimits?: Partial<BodyLimits>;
 	rateLimits?: Partial<RateLimits>;
 	// Where the daily database snapshots are, if any
@@ -135,7 +137,7 @@ export const createServices = (options: ServiceOptions): Services => {
 	return {
 		db: options.db,
 		rooms: createRoomStore(options.db, nowIso),
-		heroes: createHeroStore(options.db, now, retention, options.log),
+		heroes: createHeroStore(options.db, now, retention, options.log, options.editDayTimeZone),
 		homebrew: createHomebrewStore(options.db, nowIso),
 		seatData: createSeatDataStore(options.db, nowIso),
 		events: options.events ?? createEventBus(),

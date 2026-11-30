@@ -49,3 +49,34 @@
 		}
 	}
 }
+
+// In a dialog, which isn't inside the page
+.sync-steel-comparison {
+	width: 100%;
+	border-collapse: collapse;
+	overflow-wrap: anywhere;
+
+	tr,
+	th,
+	td {
+		background: none;
+	}
+
+	th,
+	td {
+		padding: 6px 8px;
+		border: none;
+		border-bottom: 1px solid var(--fs-border);
+		text-align: left;
+		vertical-align: top;
+	}
+
+	tbody th {
+		font-weight: normal;
+		opacity: 0.75;
+	}
+
+	.sync-steel-changed td {
+		font-weight: bold;
+	}
+}

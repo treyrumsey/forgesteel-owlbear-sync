@@ -40,6 +40,12 @@ describe('loadConfig', () => {
 		expect(() => loadConfig({ MAX_ROOMS: 'lots' })).toThrow('MAX_ROOMS must be a whole number');
 	});
 
+	it('uses New York\'s edit days unless given another time zone, which must exist', () => {
+		expect(loadConfig({}).config.editDayTimeZone).toBe('America/New_York');
+		expect(loadConfig({ EDIT_DAY_TIME_ZONE: ' Europe/London ' }).config.editDayTimeZone).toBe('Europe/London');
+		expect(() => loadConfig({ EDIT_DAY_TIME_ZONE: 'Nowhere/Land' })).toThrow('EDIT_DAY_TIME_ZONE must be a time zone name, such as America/New_York');
+	});
+
 	it('keeps snapshots next to the database file unless they\'re turned off', () => {
 		expect(loadConfig({ DATABASE_PATH: '/data/sync-steel.db' }).config.snapshotDir).toBe('/data/snapshots');
 		expect(loadConfig({ DATABASE_PATH: '/data/sync-steel.db', SNAPSHOT_KEEP: '0' }).config.snapshotDir).toBeNull();

@@ -64,6 +64,29 @@ export interface GmRoom {
 	seats: GmSeat[];
 }
 
+export interface HeroRevision {
+	rev: number;
+	source: 'device' | 'import' | 'restore';
+	seatId: string | null;
+	deviceId: string | null;
+	createdAt: string;
+	current: boolean;
+	// If this is a restore point, the day it's from before, such as 2026-12-04
+	restorePointFor: string | null;
+}
+
+// A save the server couldn't merge, kept as it was sent
+export interface RejectedSave {
+	id: number;
+	reason: 'damaged' | 'missing';
+	seatId: string | null;
+	deviceId: string | null;
+	createdAt: string;
+}
+
+// One of a hero's kept revisions or rejected saves
+export type HeroCopyRef = { rev: number } | { rejectedId: number };
+
 export interface ImportTally {
 	created: number;
 	updated: number;
@@ -229,6 +252,29 @@ export class SyncSteelDeviceApi {
 
 	revokeDevice = async (deviceId: string) => {
 		await this.request<void>({ method: 'DELETE', url: `/gm/devices/${encodeURIComponent(deviceId)}` });
+	};
+
+	// The heroes these return haven't been checked: they may be old, or from a save the server rejected
+	getHero = async (heroId: string) => {
+		return (await this.request<{ data: unknown }>({ method: 'GET', url: `/data/forgesteel-heroes/${encodeURIComponent(heroId)}` })).data.data;
+	};
+
+	getHeroCopy = async (heroId: string, ref: HeroCopyRef) => {
+		const path = 'rev' in ref ? `revisions/${ref.rev}` : `rejected/${ref.rejectedId}`;
+		return (await this.request<{ data: unknown }>({ method: 'GET', url: `/gm/heroes/${encodeURIComponent(heroId)}/${path}` })).data.data;
+	};
+
+	listHeroRevisions = async (heroId: string) => {
+		return (await this.request<{ data: HeroRevision[] }>({ method: 'GET', url: `/gm/heroes/${encodeURIComponent(heroId)}/revisions` })).data.data;
+	};
+
+	listRejectedSaves = async (heroId: string) => {
+		return (await this.request<{ data: RejectedSave[] }>({ method: 'GET', url: `/gm/heroes/${encodeURIComponent(heroId)}/rejected` })).data.data;
+	};
+
+	// Restores it as a new revision. `changed` is false if the hero already matched it.
+	restoreHero = async (heroId: string, ref: HeroCopyRef) => {
+		return (await this.request<{ rev: number, changed: boolean }>({ method: 'POST', url: `/gm/heroes/${encodeURIComponent(heroId)}/restore`, data: ref })).data;
 	};
 
 	exportRoom = async (): Promise<ExportFile> => {

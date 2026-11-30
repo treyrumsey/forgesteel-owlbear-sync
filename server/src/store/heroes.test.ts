@@ -1,5 +1,5 @@
 import { type JsonObject, hashOf } from '../json.ts';
-import { PRUNE_BODIES_SQL, PRUNE_REVISIONS_SQL, REJECTED_SAVES_KEPT, type RevisionSource, createHeroStore } from './heroes.ts';
+import { PRUNE_BODIES_SQL, PRUNE_REVISIONS_SQL, REJECTED_SAVES_KEPT, RESTORE_POINTS_KEPT, type RevisionSource, createHeroStore } from './heroes.ts';
 import { describe, expect, it, vi } from 'vitest';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { packHero, unpackHero } from './hero-packing.ts';
@@ -34,7 +34,7 @@ const setup = (keepLast: number, dailyDays: number) => {
 };
 
 describe('hero revision retention', () => {
-	it('keeps the latest revisions plus each day\'s last revision, within the daily window', () => {
+	it('keeps the latest revisions, each day\'s last revision within the daily window, and restore points', () => {
 		const { clock, save, kept } = setup(3, 2);
 
 		// Day 1: revs 1-4; day 2: revs 5-6; day 3, an hour later in the day: revs 7-10
@@ -44,8 +44,8 @@ describe('hero revision retention', () => {
 		clock.now += DAY + (60 * 60 * 1000);
 		[ 7, 8, 9, 10 ].forEach(save);
 
-		// Rev 4 was day 1's checkpoint, but day 1 is now outside the 2-day window
-		expect(kept()).toEqual([ 6, 8, 9, 10 ]);
+		// Rev 4 was day 1's checkpoint. Day 1 is now outside the 2-day window, but rev 4 is also day 2's restore point.
+		expect(kept()).toEqual([ 4, 6, 8, 9, 10 ]);
 	});
 
 	it('finds each day\'s last revision from the index, without reading every revision', () => {
@@ -441,6 +441,126 @@ describe('compact hero history', () => {
 	});
 });
 
+describe('restore points', () => {
+	const hero = (damage: number, level = 1): JsonObject => ({ id: 'kalla', name: 'Kalla', class: { level: level }, state: { staminaDamage: damage } });
+
+	const setupPoints = (keepLast = 100, dailyDays = 90) => {
+		const { db, heroes, clock, logLines } = setup(keepLast, dailyDays);
+		let stamp: number | null = null;
+		// Each save starts from the current revision, unless it says otherwise
+		const saveAt = (time: string, data: JsonObject, source: RevisionSource = 'device') => {
+			clock.now = Date.parse(time);
+			const result = heroes.save({ roomId: 'room', id: 'kalla', ownerSeatId: 'seat', data: data, stampRev: stamp, writer: { seatId: 'seat', deviceId: null, sid: source === 'device' ? 'phone' : null, source: source } });
+			stamp = result.rev;
+			return result;
+		};
+		const points = () => heroes.listRevisions('room', 'kalla').filter(row => row.restore_point_for !== null).map(row => [ row.rev, row.restore_point_for ]);
+		const row = (rev: number) => db.prepare('SELECT * FROM hero_revisions WHERE rev = ?').get(rev)!;
+		return { db: db, heroes: heroes, logLines: logLines, saveAt: saveAt, points: points, row: row };
+	};
+
+	const NOON = [ '2026-12-01', '2026-12-04', '2026-12-05', '2026-12-06', '2026-12-07' ].map(day => `${day}T12:00:00-05:00`);
+
+	it('keep the hero from before each of its last 3 edit days, and compact the rest', () => {
+		const { heroes, saveAt, points, row } = setupPoints();
+
+		// Two changes on 1 Dec, then two on each later day: only a day's first change makes a restore point
+		NOON.slice(0, 4).forEach((time, index) => {
+			saveAt(time, hero((index * 2) + 1));
+			saveAt(time.replace('12:00', '20:00'), hero((index * 2) + 2));
+		});
+		expect(points()).toEqual([ [ 6, '2026-12-06' ], [ 4, '2026-12-05' ], [ 2, '2026-12-04' ] ]);
+		expect(row(2).body_hash).toBeNull();
+
+		saveAt(NOON[4], hero(9));
+
+		expect(points()).toEqual([ [ 8, '2026-12-07' ], [ 6, '2026-12-06' ], [ 4, '2026-12-05' ] ]);
+		expect(points()).toHaveLength(RESTORE_POINTS_KEPT);
+		expect([ 4, 6, 8 ].map(rev => [ row(rev).body_hash, JSON.parse(gunzipSync(row(rev).data as Uint8Array).toString('utf8')) ])).toEqual([ 4, 6, 8 ].map(damage => [ null, hero(damage) ]));
+		expect(row(2).body_hash).toBe(hashOf(packHero(hero(2)).body));
+		expect([ 1, 2, 3, 4, 5, 6, 7, 8, 9 ].map(rev => heroes.getRevisionData('room', 'kalla', rev))).toEqual([ 1, 2, 3, 4, 5, 6, 7, 8, 9 ].map(damage => hero(damage)));
+		expect(row(9).edit_day).toBe('2026-12-07');
+	});
+
+	it('aren\'t made by a save that changes nothing, or by a game that runs past midnight', () => {
+		const { saveAt, points } = setupPoints();
+		saveAt('2026-12-01T18:00:00-05:00', hero(1));
+		saveAt('2026-12-01T22:00:00-05:00', hero(2));
+		saveAt('2026-12-02T01:00:00-05:00', hero(3));
+		expect(saveAt('2026-12-02T20:00:00-05:00', hero(3))).toMatchObject({ changed: false });
+		expect(points()).toEqual([]);
+
+		saveAt('2026-12-02T21:00:00-05:00', hero(4));
+		expect(points()).toEqual([ [ 3, '2026-12-02' ] ]);
+	});
+
+	it('use the date of a revision from before edit days were stored', () => {
+		const { db, saveAt, points } = setupPoints();
+		// 10 PM on 1 Dec in New York, but already 2 Dec in UTC
+		saveAt('2026-12-02T03:00:00Z', hero(1));
+		db.exec('UPDATE hero_revisions SET edit_day = NULL');
+
+		saveAt('2026-12-02T12:00:00-05:00', hero(2));
+
+		expect(points()).toEqual([ [ 1, '2026-12-02' ] ]);
+	});
+
+	it('are kept however many revisions follow, without needing a shared body', () => {
+		const { db, heroes, saveAt, points } = setupPoints(2, 0);
+		saveAt(NOON[0], hero(1));
+		Array.from({ length: 10 }, (_, index) => saveAt(NOON[1], hero(10 + index, 2)));
+		db.exec('UPDATE hero_bodies SET data = x\'00\'');
+
+		expect(heroes.listRevisions('room', 'kalla').map(revision => revision.rev)).toEqual([ 11, 10, 1 ]);
+		expect(points()).toEqual([ [ 1, '2026-12-04' ] ]);
+		expect(heroes.getRevisionData('room', 'kalla', 1)).toEqual(hero(1));
+	});
+
+	it('include the last version of a deleted hero', () => {
+		const { heroes, saveAt, points } = setupPoints();
+		saveAt(NOON[0], hero(1));
+		heroes.softDelete('room', 'kalla');
+
+		saveAt(NOON[1], hero(2));
+
+		expect(points()).toEqual([ [ 1, '2026-12-04' ] ]);
+		expect(heroes.getRevisionData('room', 'kalla', 1)).toEqual(hero(1));
+	});
+
+	it('don\'t stop a save if the oldest is damaged: it\'s no longer a restore point, and isn\'t changed', () => {
+		const { db, heroes, logLines, saveAt, points, row } = setupPoints();
+		NOON.slice(0, 4).forEach((time, index) => saveAt(time, hero(index + 1)));
+		db.exec('UPDATE hero_revisions SET data = x\'00\' WHERE rev = 1');
+
+		expect(saveAt(NOON[4], hero(5))).toMatchObject({ changed: true, rev: 5 });
+
+		expect(points().map(([ rev ]) => rev)).toEqual([ 4, 3, 2 ]);
+		expect(row(1)).toMatchObject({ data: new Uint8Array([ 0 ]), body_hash: null });
+		expect(() => heroes.getRevisionData('room', 'kalla', 1)).toThrow('is damaged');
+		expect(logLines).toEqual([ expect.stringContaining('wasn\'t made compact') ]);
+	});
+
+	it.each([
+		[ 'different', '{"id":"kalla","name":"Someone else"}' ],
+		[ 'unreadable', '{"id":' ]
+	])('need a main hero that matches its revision: if it\'s %s, a device can\'t save, but the GM can still restore', (_name, data) => {
+		const { db, heroes, logLines, saveAt, points } = setupPoints();
+		saveAt(NOON[0], hero(1));
+		db.prepare('UPDATE heroes SET data = ?').run(data);
+		const before = dump(db);
+
+		expect(() => saveAt(NOON[1], hero(2))).toThrow(expect.objectContaining({ name: 'HistoryError', problem: 'damaged' }));
+		expect(dump(db)).toEqual(before);
+
+		expect(saveAt(NOON[1], hero(3), 'restore')).toMatchObject({ changed: true, rev: 2 });
+		expect(points()).toEqual([]);
+		expect(logLines).toEqual([ expect.stringContaining('so there\'s no restore point from before 2026-12-04') ]);
+		expect(saveAt(NOON[2], hero(4))).toMatchObject({ changed: true, rev: 3 });
+		expect(points()).toEqual([ [ 2, '2026-12-05' ] ]);
+		expect(heroes.getRevisionData('room', 'kalla', 2)).toEqual(hero(3));
+	});
+});
+
 describe('rejected saves', () => {
 	const reject = (heroes: ReturnType<typeof setup>['heroes'], damage: number, heroId = 'kalla') => heroes.keepRejected({
 		roomId: 'room',
@@ -460,6 +580,20 @@ describe('rejected saves', () => {
 
 		expect(rows.map(row => JSON.parse(gunzipSync(row.data as Uint8Array).toString('utf8')))).toEqual([ 5, 6, 5 ].map(damage => ({ id: 'kalla', state: { staminaDamage: damage } })));
 		expect(rows[0]).toMatchObject({ room_id: 'room', hero_id: 'kalla', seat_id: 'seat', device_id: 'phone', reason: 'missing', created_at: '2026-11-01T10:00:00.000Z' });
+	});
+
+	it('are listed newest first, and read only for their own hero and room, if they aren\'t damaged', () => {
+		const { db, heroes, save } = setup(10, 90);
+		save(1);
+		reject(heroes, 5);
+		reject(heroes, 6);
+
+		expect(heroes.listRejected('room', 'kalla')).toEqual([ 2, 1 ].map(id => ({ id: id, seat_id: 'seat', device_id: 'phone', reason: 'missing', created_at: '2026-11-01T10:00:00.000Z' })));
+		expect(heroes.getRejectedData('room', 'kalla', 1)).toEqual({ id: 'kalla', state: { staminaDamage: 5 } });
+		expect(heroes.getRejectedData('room', 'vex', 1)).toBeUndefined();
+		expect(heroes.getRejectedData('other', 'kalla', 1)).toBeUndefined();
+		db.prepare('UPDATE hero_rejected_saves SET data = ? WHERE id = 1').run(gzipSync('{"id":"kalla"}'));
+		expect(() => heroes.getRejectedData('room', 'kalla', 1)).toThrow(expect.objectContaining({ problem: 'damaged' }));
 	});
 
 	it('are limited to each hero\'s newest few, and never reuse an id', () => {

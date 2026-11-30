@@ -1,3 +1,4 @@
+import { DEFAULT_EDIT_DAY_TIME_ZONE, localDate } from './edit-days.ts';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,6 +17,7 @@ export interface ServerConfig {
 	production: boolean;
 	revisionKeepLast: number;
 	revisionDailyDays: number;
+	editDayTimeZone: string;
 	// Null when snapshots are off
 	snapshotDir: string | null;
 	snapshotKeep: number;
@@ -93,6 +95,13 @@ export const loadConfig = (env: Env): { config: ServerConfig, warnings: string[]
 		? null
 		: env.SNAPSHOT_DIR?.trim() || join(dirname(databasePath), 'snapshots');
 
+	const editDayTimeZone = env.EDIT_DAY_TIME_ZONE?.trim() || DEFAULT_EDIT_DAY_TIME_ZONE;
+	try {
+		localDate(0, editDayTimeZone);
+	} catch {
+		throw new Error(`EDIT_DAY_TIME_ZONE must be a time zone name, such as ${DEFAULT_EDIT_DAY_TIME_ZONE}`);
+	}
+
 	const devSeed = flag(env.DEV_SEED);
 	if (devSeed && production) {
 		throw new Error('DEV_SEED is for local development only');
@@ -114,6 +123,7 @@ export const loadConfig = (env: Env): { config: ServerConfig, warnings: string[]
 			production: production,
 			revisionKeepLast: integer(env, 'REVISION_KEEP_LAST', 100, 1),
 			revisionDailyDays: integer(env, 'REVISION_DAILY_DAYS', 90, 0),
+			editDayTimeZone: editDayTimeZone,
 			snapshotDir: snapshotDir,
 			snapshotKeep: snapshotKeep,
 			summaryModule: env.SUMMARY_MODULE?.trim() || DEFAULT_SUMMARY_MODULE

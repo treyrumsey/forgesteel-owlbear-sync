@@ -6,6 +6,7 @@ import { Expander } from '@/components/controls/expander/expander';
 import { HeaderText } from '@/components/controls/header-text/header-text';
 import { OwlbearConnectionLogic } from '@/sync-steel/logic/owlbear-connection';
 import { SyncSteelFiles } from '@/sync-steel/logic/sync-steel-files';
+import { SyncSteelHeroRestorePanel } from '@/sync-steel/components/hero-restore-panel';
 
 interface Props {
 	api: SyncSteelDeviceApi;
@@ -181,6 +182,9 @@ export const SyncSteelGmPanel = (props: Props) => {
 							/>
 					}
 				</Space>
+			</Expander>
+			<Expander title='Restore a hero'>
+				<SyncSteelHeroRestorePanel api={api} seats={room.seats} onRestored={refresh} />
 			</Expander>
 			<Expander title='Join code'>
 				<Space orientation='vertical' style={{ width: '100%' }}>

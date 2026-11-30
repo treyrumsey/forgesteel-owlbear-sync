@@ -59,6 +59,7 @@ const { app, services, hub } = createApp({
 	trustProxy: config.trustProxy,
 	revisionKeepLast: config.revisionKeepLast,
 	revisionDailyDays: config.revisionDailyDays,
+	editDayTimeZone: config.editDayTimeZone,
 	snapshotDir: config.snapshotDir,
 	summaries: summaries,
 	log: writeLine

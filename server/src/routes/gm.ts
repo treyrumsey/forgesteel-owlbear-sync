@@ -47,21 +47,30 @@ export const gmRoutes = (s: Services) => {
 		return row;
 	};
 
-	const readRevision = (roomId: string, heroId: string, rev: unknown) => {
+	const readHistory = (what: string, read: () => JsonObject | undefined) => {
 		let data: JsonObject | undefined;
 		try {
-			data = Number.isInteger(rev) ? s.heroes.getRevisionData(roomId, heroId, rev as number) : undefined;
+			data = read();
 		} catch (error) {
 			if (!(error instanceof HistoryError)) {
 				throw error;
 			}
 			s.log(`  error: ${error.message}`);
-			throw fail(409, 'That revision is damaged, so it can\'t be shown or restored. Choose another one.');
+			throw fail(409, `That ${what} is damaged, so it can't be shown or restored. Choose another one.`);
 		}
 		if (!data) {
-			throw fail(404, 'That revision is no longer kept');
+			throw fail(404, `That ${what} is no longer kept`);
 		}
 		return data;
+	};
+
+	// Both only find this room's and this hero's own copies
+	const readRevision = (roomId: string, heroId: string, rev: unknown) => {
+		return readHistory('revision', () => Number.isInteger(rev) ? s.heroes.getRevisionData(roomId, heroId, rev as number) : undefined);
+	};
+
+	const readRejected = (roomId: string, heroId: string, rejectedId: unknown) => {
+		return readHistory('rejected save', () => Number.isInteger(rejectedId) ? s.heroes.getRejectedData(roomId, heroId, rejectedId as number) : undefined);
 	};
 
 	app.get('/gm/room', c => {
@@ -165,7 +174,8 @@ export const gmRoutes = (s: Services) => {
 			seatId: revision.seat_id,
 			deviceId: revision.device_id,
 			createdAt: revision.created_at,
-			current: revision.rev === row.rev
+			current: revision.rev === row.rev,
+			restorePointFor: revision.restore_point_for
 		}));
 		return c.json({ data: revisions });
 	});
@@ -176,19 +186,47 @@ export const gmRoutes = (s: Services) => {
 		return c.json({ data: stampHero(readRevision(principal.roomId, c.req.param('heroId'), rev), rev) });
 	});
 
-	// Restores a kept revision, or with no rev, brings back a deleted hero as it was. Either way it's a new revision.
+	// Saves the server couldn't merge, newest first, as they were sent (routes/warehouse.ts)
+	app.get('/gm/heroes/:heroId/rejected', c => {
+		const principal = c.get('principal');
+		const row = findHero(principal.roomId, c.req.param('heroId'));
+		const rejected = s.heroes.listRejected(principal.roomId, row.id).map(save => ({
+			id: save.id,
+			reason: save.reason,
+			seatId: save.seat_id,
+			deviceId: save.device_id,
+			createdAt: save.created_at
+		}));
+		return c.json({ data: rejected });
+	});
+
+	app.get('/gm/heroes/:heroId/rejected/:rejectedId', c => {
+		const principal = c.get('principal');
+		return c.json({ data: readRejected(principal.roomId, c.req.param('heroId'), Number(c.req.param('rejectedId'))) });
+	});
+
+	// Restores a kept revision or a rejected save, or with neither, brings back a deleted hero as it was. Any of
+	// them is a new revision.
 	app.post('/gm/heroes/:heroId/restore', limitBody(s.bodyLimits.small), async c => {
 		const principal = c.get('principal');
 		const row = findHero(principal.roomId, c.req.param('heroId'));
 		const body = (c.req.header('content-length') ?? '0') === '0' ? {} : await readObject(c);
 		let data: JsonObject;
-		if (body.rev === undefined) {
+		let from: JsonObject;
+		if ((body.rev !== undefined) && (body.rejectedId !== undefined)) {
+			throw fail(400, 'Choose a revision or a rejected save to restore, not both');
+		} else if (body.rev !== undefined) {
+			data = readRevision(principal.roomId, row.id, body.rev);
+			from = { fromRev: body.rev };
+		} else if (body.rejectedId !== undefined) {
+			data = readRejected(principal.roomId, row.id, body.rejectedId);
+			from = { fromRejectedId: body.rejectedId };
+		} else {
 			if (row.deleted_at === null) {
-				throw fail(400, 'Say which revision to restore');
+				throw fail(400, 'Say which revision or rejected save to restore');
 			}
 			data = JSON.parse(row.data) as JsonObject;
-		} else {
-			data = readRevision(principal.roomId, row.id, body.rev);
+			from = { fromRev: row.rev };
 		}
 
 		const result = s.heroes.save({
@@ -199,7 +237,7 @@ export const gmRoutes = (s: Services) => {
 			stampRev: null,
 			writer: { seatId: principal.seatId, deviceId: principal.deviceId, sid: null, source: 'restore' }
 		});
-		s.rooms.audit({ roomId: principal.roomId, seatId: principal.seatId, deviceId: principal.deviceId, action: 'hero.restored', detail: { heroId: row.id, name: data.name, fromRev: body.rev ?? row.rev, rev: result.rev } });
+		s.rooms.audit({ roomId: principal.roomId, seatId: principal.seatId, deviceId: principal.deviceId, action: 'hero.restored', detail: { heroId: row.id, name: data.name, ...from, rev: result.rev } });
 		if (result.changed) {
 			s.events.emit({ type: 'hero.changed', roomId: principal.roomId, heroId: row.id, seatId: row.seat_id, rev: result.rev, sid: null, deviceId: null, merged: false, source: 'restore' });
 		}
