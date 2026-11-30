@@ -160,11 +160,11 @@ export const SyncSteelGmPanel = (props: Props) => {
 						</Upload>
 					</Flex>
 					<div className='ds-text'>
-						<b>Daily snapshots</b>: the server keeps a copy of each of the last 14 days. Restoring one shows what would change before anything does.
+						<b>Snapshots</b>: the server copies everything once nothing has changed for 6 hours, or at least daily during nonstop play. It keeps copies from the last 3 days with changes, plus one from each of 2 earlier weeks. Each is named for the day its play started. Restoring one shows what would change before anything does.
 					</div>
 					{
 						snapshots.length === 0 ?
-							<div className='ds-text dimmed-text'>No snapshots yet; the first is taken within a day.</div>
+							<div className='ds-text dimmed-text'>No snapshots yet. One is made within about a day of a change.</div>
 							:
 							<List
 								size='small'

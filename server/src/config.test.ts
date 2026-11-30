@@ -51,6 +51,12 @@ describe('loadConfig', () => {
 		expect(loadConfig({ DATABASE_PATH: '/data/sync-steel.db', SNAPSHOT_KEEP: '0' }).config.snapshotDir).toBeNull();
 		expect(loadConfig({ DATABASE_PATH: ':memory:' }).config.snapshotDir).toBeNull();
 	});
+
+	it('keeps 3 snapshots and 2 weekly ones by default', () => {
+		expect(loadConfig({}).config).toMatchObject({ snapshotKeep: 3, snapshotKeepWeekly: 2 });
+		expect(loadConfig({ SNAPSHOT_KEEP: '5', SNAPSHOT_KEEP_WEEKLY: '0' }).config).toMatchObject({ snapshotKeep: 5, snapshotKeepWeekly: 0 });
+		expect(() => loadConfig({ SNAPSHOT_KEEP_WEEKLY: '-1' })).toThrow('SNAPSHOT_KEEP_WEEKLY must be a whole number');
+	});
 });
 
 describe('parseList', () => {

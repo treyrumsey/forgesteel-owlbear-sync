@@ -1,4 +1,5 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
+import { transaction } from '../db/database.ts';
 
 export interface RoomRow {
 	id: string;
@@ -50,7 +51,7 @@ export interface AuditEntry {
 }
 
 // Rooms, seats, devices and the audit log
-export const createRoomStore = (db: DatabaseSync, nowIso: () => string) => {
+export const createRoomStore = (db: DatabaseSync, nowIso: () => string, recordChange: () => void) => {
 	const sql = {
 		countRooms: db.prepare('SELECT COUNT(*) AS count FROM rooms'),
 		insertRoom: db.prepare('INSERT INTO rooms (id, name, join_code_hash, gm_key_hash, created_at, code_rotated_at) VALUES (?, ?, ?, ?, ?, ?)'),
@@ -65,7 +66,7 @@ export const createRoomStore = (db: DatabaseSync, nowIso: () => string) => {
 		listSeats: db.prepare('SELECT * FROM seats WHERE room_id = ? ORDER BY is_gm DESC, name COLLATE NOCASE'),
 		findSeatByName: db.prepare('SELECT * FROM seats WHERE room_id = ? AND name = ? COLLATE NOCASE'),
 		getGmSeat: db.prepare('SELECT * FROM seats WHERE room_id = ? AND is_gm = 1'),
-		renameSeat: db.prepare('UPDATE seats SET name = ? WHERE id = ?'),
+		renameSeat: db.prepare('UPDATE seats SET name = ?1 WHERE id = ?2 AND name != ?1'),
 		insertDevice: db.prepare('INSERT INTO devices (id, seat_id, token_hash, label, created_at, kind) VALUES (?, ?, ?, ?, ?, ?)'),
 		getDevice: db.prepare('SELECT * FROM devices WHERE id = ?'),
 		findDeviceByToken: db.prepare('SELECT * FROM devices WHERE token_hash = ?'),
@@ -76,36 +77,45 @@ export const createRoomStore = (db: DatabaseSync, nowIso: () => string) => {
 		listAudit: db.prepare('SELECT id, at, seat_id, device_id, action, detail FROM audit_log WHERE room_id = ? ORDER BY id DESC LIMIT ?')
 	};
 
+	// Whether the statement changed anything
+	const change = (statement: StatementSync, ...values: SQLInputValue[]) => transaction(db, () => {
+		const changed = statement.run(...values).changes > 0;
+		if (changed) {
+			recordChange();
+		}
+		return changed;
+	});
+
 	return {
 		countRooms: () => (sql.countRooms.get() as { count: number }).count,
 		createRoom: (room: { id: string, name: string, joinCodeHash: string, gmKeyHash: string }) => {
 			const now = nowIso();
-			sql.insertRoom.run(room.id, room.name, room.joinCodeHash, room.gmKeyHash, now, now);
+			change(sql.insertRoom, room.id, room.name, room.joinCodeHash, room.gmKeyHash, now, now);
 		},
 		getRoom: (id: string) => sql.getRoom.get(id) as RoomRow | undefined,
 		findRoomByName: (name: string) => sql.findRoomByName.get(name) as RoomRow | undefined,
 		findRoomByJoinCodeHash: (hash: string) => sql.findRoomByJoinCode.get(hash) as RoomRow | undefined,
 		findRoomByGmKeyHash: (hash: string) => sql.findRoomByGmKey.get(hash) as RoomRow | undefined,
 		setJoinCodeHash: (roomId: string, hash: string) => {
-			sql.setJoinCode.run(hash, nowIso(), roomId);
+			change(sql.setJoinCode, hash, nowIso(), roomId);
 		},
 		markExported: (roomId: string) => {
 			sql.setLastExport.run(nowIso(), roomId);
 		},
 
 		createSeat: (seat: { id: string, roomId: string, name: string, isGm: boolean }) => {
-			sql.insertSeat.run(seat.id, seat.roomId, seat.name, seat.isGm ? 1 : 0, nowIso());
+			change(sql.insertSeat, seat.id, seat.roomId, seat.name, seat.isGm ? 1 : 0, nowIso());
 		},
 		getSeat: (id: string) => sql.getSeat.get(id) as SeatRow | undefined,
 		listSeats: (roomId: string) => sql.listSeats.all(roomId) as unknown as SeatRow[],
 		findSeatByName: (roomId: string, name: string) => sql.findSeatByName.get(roomId, name) as SeatRow | undefined,
 		getGmSeat: (roomId: string) => sql.getGmSeat.get(roomId) as SeatRow | undefined,
 		renameSeat: (id: string, name: string) => {
-			sql.renameSeat.run(name, id);
+			change(sql.renameSeat, name, id);
 		},
 
 		createDevice: (device: { id: string, seatId: string, tokenHash: string, label: string, kind?: DeviceKind }) => {
-			sql.insertDevice.run(device.id, device.seatId, device.tokenHash, device.label, nowIso(), device.kind ?? 'device');
+			change(sql.insertDevice, device.id, device.seatId, device.tokenHash, device.label, nowIso(), device.kind ?? 'device');
 		},
 		getDevice: (id: string) => sql.getDevice.get(id) as DeviceRow | undefined,
 		findDeviceByTokenHash: (hash: string) => sql.findDeviceByToken.get(hash) as DeviceRow | undefined,
@@ -113,7 +123,7 @@ export const createRoomStore = (db: DatabaseSync, nowIso: () => string) => {
 		touchDevice: (id: string) => {
 			sql.touchDevice.run(nowIso(), id);
 		},
-		revokeDevice: (id: string) => sql.revokeDevice.run(nowIso(), id).changes > 0,
+		revokeDevice: (id: string) => change(sql.revokeDevice, nowIso(), id),
 
 		audit: (entry: AuditEntry) => {
 			const detail = entry.detail === undefined ? null : JSON.stringify(entry.detail);

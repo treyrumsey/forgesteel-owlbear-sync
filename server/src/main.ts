@@ -70,7 +70,14 @@ if (config.devSeed) {
 }
 
 const stopSnapshots = config.snapshotDir
-	? createSnapshotter({ db: db, dir: config.snapshotDir, keep: config.snapshotKeep, log: writeLine }).start()
+	? createSnapshotter({
+		db: db,
+		dir: config.snapshotDir,
+		keep: config.snapshotKeep,
+		keepWeekly: config.snapshotKeepWeekly,
+		timeZone: config.editDayTimeZone,
+		log: writeLine
+	}).start()
 	: () => undefined;
 
 const { server, port } = await listen(app, config.port);

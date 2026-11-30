@@ -287,7 +287,7 @@ describe('GM export and import', () => {
 });
 
 describe('GM snapshot restore', () => {
-	it('lists the daily snapshots and exports this room from one, ready to import', async () => {
+	it('lists the snapshots and exports this room from one, ready to import', async () => {
 		await t.close();
 		const dir = mkdtempSync(join(tmpdir(), 'sync-steel-gm-snapshots-'));
 		t = await startTestServer({ snapshotDir: dir });
@@ -295,7 +295,7 @@ describe('GM snapshot restore', () => {
 		gm = (await t.connect(room.deviceToken)).access_token;
 		const alice = await player('Alice');
 		await t.putHero(alice.access, { id: 'kalla', name: 'Kalla', state: { staminaDamage: 2 } });
-		createSnapshotter({ db: t.db, dir: dir, keep: 14, now: () => t.clock.now }).snapshotIfDue();
+		createSnapshotter({ db: t.db, dir: dir, keep: 3, keepWeekly: 2, now: () => t.clock.now + (6 * 60 * 60 * 1000) }).snapshotIfDue();
 		await t.putHero(alice.access, { id: 'kalla', name: 'Kalla', state: { staminaDamage: 50 } });
 
 		const list = await (await t.call('/gm/snapshots', gm)).json();
@@ -327,7 +327,7 @@ describe('GM snapshot restore', () => {
 		old.prepare('INSERT INTO seats (id, room_id, name, is_gm, created_at) VALUES (?, ?, ?, 0, ?)').run(alice.seat.id, room.room.id, 'Alice', 'x');
 		old.prepare('INSERT INTO heroes (room_id, id, seat_id, data, hash, rev, created_rev, updated_at) VALUES (?, ?, ?, ?, ?, 1, 1, ?)')
 			.run(room.room.id, 'kalla', alice.seat.id, JSON.stringify({ id: 'kalla', name: 'Kalla', state: { staminaDamage: 2 } }), 'hash', 'x');
-		createSnapshotter({ db: old, dir: dir, keep: 14, now: () => t.clock.now }).snapshotIfDue();
+		old.prepare('VACUUM INTO ?').run(join(dir, 'sync-steel-2026-11-22.db'));
 		old.close();
 
 		const exported = await t.call('/gm/snapshots/2026-11-22/export', gm);

@@ -65,7 +65,8 @@ They're on the **Sync Steel** page on any GM device. The GM sees every player's 
 
 - **Backups → Download export:** a copy of the whole room (every seat, hero and homebrew sourcebook) as a `.json.gz` file. **Download one after each session** and keep it somewhere outside the server. The page warns when the last export is more than a week old.
 - **Backups → Restore from an export:** pick an export file. You'll see what would change before anything does. A restore never deletes anything, and heroes added since the export stay.
-- **Daily snapshots:** the server keeps a copy of each of the last 14 days. **Restore…** works like restoring an export.
+- **Snapshots:** the server copies the whole database once nothing has changed for 6 hours, or at least about once a day during nonstop play. It keeps the newest 3, plus one from each of 2 earlier weeks. Each is named for the day its play started, so a game that runs past midnight is under the first day. **Restore…** works like restoring an export.
+  - Snapshots are on the same server as your room, so they can't replace a downloaded export. If you want to keep one for longer, use **Download**.
 - **Restore a hero:** go back to an earlier version of one hero. See [below](#restoring-a-hero).
 - **Join code → New join code:** if the code was lost or shared too widely. Devices that already joined stay signed in.
 - **Seats and devices:**

@@ -1,5 +1,6 @@
 import { type JsonObject, hashOf } from '../json.ts';
 import type { DatabaseSync } from 'node:sqlite';
+import { transaction } from '../db/database.ts';
 
 export interface HomebrewRow {
 	room_id: string;
@@ -13,7 +14,7 @@ export interface HomebrewRow {
 }
 
 // Homebrew sourcebooks are shared by the whole room: last writer wins, with soft delete
-export const createHomebrewStore = (db: DatabaseSync, nowIso: () => string) => {
+export const createHomebrewStore = (db: DatabaseSync, nowIso: () => string, recordChange: () => void) => {
 	const sql = {
 		get: db.prepare('SELECT * FROM homebrew WHERE room_id = ? AND id = ?'),
 		list: db.prepare('SELECT * FROM homebrew WHERE room_id = ? AND deleted_at IS NULL ORDER BY rowid'),
@@ -33,7 +34,7 @@ export const createHomebrewStore = (db: DatabaseSync, nowIso: () => string) => {
 		get: get,
 		list: (roomId: string) => sql.list.all(roomId) as unknown as HomebrewRow[],
 		listAll: (roomId: string) => sql.listAll.all(roomId) as unknown as HomebrewRow[],
-		save: (roomId: string, id: string, data: JsonObject, seatId: string | null) => {
+		save: (roomId: string, id: string, data: JsonObject, seatId: string | null) => transaction(db, () => {
 			const existing = get(roomId, id);
 			const hash = hashOf(data);
 			if (existing && (existing.deleted_at === null) && (existing.hash === hash)) {
@@ -41,12 +42,17 @@ export const createHomebrewStore = (db: DatabaseSync, nowIso: () => string) => {
 			}
 			const rev = (existing ? existing.rev : 0) + 1;
 			sql.upsert.run(roomId, id, JSON.stringify(data), hash, rev, nowIso(), seatId);
+			recordChange();
 			return { changed: true, rev: rev };
-		},
-		softDelete: (roomId: string, id: string) => {
+		}),
+		softDelete: (roomId: string, id: string) => transaction(db, () => {
 			const timestamp = nowIso();
-			return sql.softDelete.run(timestamp, timestamp, roomId, id).changes > 0;
-		}
+			const deleted = sql.softDelete.run(timestamp, timestamp, roomId, id).changes > 0;
+			if (deleted) {
+				recordChange();
+			}
+			return deleted;
+		})
 	};
 };
 

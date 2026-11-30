@@ -8,6 +8,7 @@ import { type SecretKind, hashSecret } from './secrets.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import { HttpError } from './http.ts';
 import type { SummaryTools } from './summary.ts';
+import { createActivityStore } from './store/activity.ts';
 
 export interface BodyLimits {
 	hero: number;
@@ -64,7 +65,7 @@ export interface ServiceOptions {
 	trustProxy?: boolean;
 	revisionKeepLast?: number;
 	revisionDailyDays?: number;
-	// Decides when a hero's edit day changes (edit-days.ts)
+	// Decides when the edit day changes (edit-days.ts)
 	editDayTimeZone?: string;
 	bodyLimits?: Partial<BodyLimits>;
 	rateLimits?: Partial<RateLimits>;
@@ -133,13 +134,14 @@ export const createServices = (options: ServiceOptions): Services => {
 		sessionDays: Math.ceil(refreshTokenTtlSeconds / (24 * 60 * 60)) + 1
 	};
 	const limiter = createRateLimiter(now);
+	const { recordChange } = createActivityStore(options.db, now, options.editDayTimeZone);
 
 	return {
 		db: options.db,
-		rooms: createRoomStore(options.db, nowIso),
-		heroes: createHeroStore(options.db, now, retention, options.log, options.editDayTimeZone),
-		homebrew: createHomebrewStore(options.db, nowIso),
-		seatData: createSeatDataStore(options.db, nowIso),
+		rooms: createRoomStore(options.db, nowIso, recordChange),
+		heroes: createHeroStore(options.db, now, retention, recordChange, options.log, options.editDayTimeZone),
+		homebrew: createHomebrewStore(options.db, nowIso, recordChange),
+		seatData: createSeatDataStore(options.db, nowIso, recordChange),
 		events: options.events ?? createEventBus(),
 		summaries: options.summaries ?? null,
 		limiter: limiter,
