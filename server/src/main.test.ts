@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { getSchemaVersion, loadMigrations, migrate } from './db/migrate.ts';
+import { spawn, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { mkdtempSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { openDatabase } from './db/database.ts';
 import { tmpdir } from 'node:os';
 
 // Runs the entry point the way Railway will (plain `node src/main.ts`), which checks that
@@ -38,5 +40,56 @@ describe('node src/main.ts', () => {
 		expect(output).toContain('applied 001-initial.sql');
 		expect(output).toContain('Dev room device tokens');
 		expect(await exitCode).toBe(0);
+	});
+
+	describe('with a database that\'s out of date', () => {
+		const latest = loadMigrations().length;
+
+		const run = (env: Record<string, string>) => {
+			const dir = mkdtempSync(join(tmpdir(), 'sync-steel-main-old-'));
+			const path = join(dir, 'main.db');
+			const old = openDatabase(path);
+			migrate(old, loadMigrations().slice(0, -1));
+			old.close();
+			writeFileSync(join(dir, 'a-file'), '');
+			const result = spawnSync(process.execPath, [ 'src/main.ts' ], {
+				cwd: new URL('..', import.meta.url),
+				encoding: 'utf8',
+				// Listening on this port fails, which stops the server after the migration
+				env: { ...process.env, PORT: '70000', DATABASE_PATH: path, NODE_ENV: 'development', SNAPSHOT_DIR: join(dir, env.SNAPSHOT_DIR ?? 'copies'), SNAPSHOT_KEEP: env.SNAPSHOT_KEEP ?? '' }
+			});
+			const versionOf = (file: string) => {
+				const db = openDatabase(file);
+				const version = getSchemaVersion(db);
+				db.close();
+				return version;
+			};
+			return { result: result, dir: dir, version: versionOf(path), versionOf: versionOf };
+		};
+
+		it('copies it before migrating it', () => {
+			const { result, dir, version, versionOf } = run({});
+
+			expect(result.stdout).toContain(`before-migration-v${latest - 1}.db before migrating it`);
+			expect(version).toBe(latest);
+			expect(versionOf(join(dir, 'copies', `before-migration-v${latest - 1}.db`))).toBe(latest - 1);
+		});
+
+		it('stops without migrating it if it can\'t be copied', () => {
+			const { result, version } = run({ SNAPSHOT_DIR: 'a-file/copies' });
+
+			expect(result.status).toBe(1);
+			expect(result.stderr).toContain(`The database wasn't migrated from version ${latest - 1} to ${latest}, because it couldn't be copied first: `);
+			expect(result.stdout).not.toContain('applied');
+			expect(version).toBe(latest - 1);
+		});
+
+		it('warns and migrates it without a copy when snapshots are off', () => {
+			const { result, dir, version } = run({ SNAPSHOT_KEEP: '0' });
+
+			expect(result.stderr).toContain('Warning: snapshots are off, so the database isn\'t being copied');
+			expect(version).toBe(latest);
+			expect(existsSync(join(dir, 'copies'))).toBe(false);
+		});
 	});
 });

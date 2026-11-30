@@ -1,6 +1,6 @@
 import { HubClient, type PatchAnswer, type SocketLike, testConnection } from '../../obr-extension/src/hub-client.ts';
 import { TEST_ORIGIN, type TestServer, startTestServer } from './test-support.ts';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { FactoryLogic } from '@/logic/factory-logic';
 import type { HeroSummary } from '../../obr-extension/src/summary.ts';
 import { Utils } from '@/utils/utils';
@@ -479,6 +479,54 @@ describe('Owlbear token edits (patches)', () => {
 		[ 'a revision the server doesn\'t have', { heroId: 'patch-1', baseRev: 99, values: { stamina: 1 } }, 'base-gone' ]
 	])('rejects %s', async (_name, patch, reason) => {
 		expect(await send(patch)).toMatchObject({ type: 'reject', reason: reason });
+	});
+
+	it.each([
+		[ 'its base', 1 ],
+		// Found by the save instead: the base is fine when the edit is applied to it
+		[ 'its base, between reading it and saving', 2 ]
+	])('answers an edit when the history it needs is damaged (%s), and keeps working', async (_name, reads) => {
+		const heroId = `damaged-${reads}`;
+		const hero = furyHero(heroId, 'Sable');
+		const access = await save(alice.deviceToken, hero);
+		hero.state.notes = 'Owes Bob';
+		expect((await t.putHero(access, { ...hero, _syncSteel: { rev: 1 } })).status).toBe(204);
+		await wait(150);
+		const before = t.db.prepare('SELECT * FROM heroes WHERE id = ?').get(heroId);
+		const from = socket.messages.length;
+		const applyPatch = t.services.summaries!.applyPatch;
+		const damage = () => t.db.prepare('UPDATE hero_revisions SET data = x\'00\' WHERE hero_id = ? AND rev = 1').run(heroId);
+		if (reads === 1) {
+			damage();
+		} else {
+			vi.spyOn(t.services.summaries!, 'applyPatch').mockImplementationOnce((...args) => {
+				damage();
+				return applyPatch(...args);
+			});
+		}
+
+		const answer = await send({ heroId: heroId, baseRev: 1, values: { stamina: 10 } });
+
+		expect(answer).toMatchObject({ type: 'reject', reason: 'history-damaged' });
+		expect(t.db.prepare('SELECT * FROM heroes WHERE id = ?').get(heroId)).toEqual(before);
+		// The same connection, on the next summary's revision
+		expect(await send({ heroId: heroId, baseRev: 2, values: { surges: 1 } })).toMatchObject({ type: 'ack', rev: 3 });
+		expect(summariesFor(socket.messages, heroId, from)).not.toContainEqual(expect.objectContaining({ stamina: 10 }));
+	});
+
+	it('answers base-gone when the base is removed between reading it and saving', async () => {
+		const hero = furyHero('gone-1', 'Thorn');
+		const access = await save(alice.deviceToken, hero);
+		hero.state.notes = 'Owes Bob';
+		expect((await t.putHero(access, { ...hero, _syncSteel: { rev: 1 } })).status).toBe(204);
+		const applyPatch = t.services.summaries!.applyPatch;
+		vi.spyOn(t.services.summaries!, 'applyPatch').mockImplementationOnce((...args) => {
+			t.db.exec('DELETE FROM hero_revisions WHERE hero_id = \'gone-1\' AND rev = 1');
+			return applyPatch(...args);
+		});
+
+		expect(await send({ heroId: 'gone-1', baseRev: 1, values: { stamina: 10 } })).toMatchObject({ type: 'reject', reason: 'base-gone' });
+		expect((await stored('gone-1'))._syncSteel.rev).toBe(2);
 	});
 
 	it('ignores patches from Forge Steel devices', async () => {

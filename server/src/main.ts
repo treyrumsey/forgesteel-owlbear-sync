@@ -1,5 +1,5 @@
+import { copyBeforeMigration, createSnapshotter, pendingMigration } from './snapshots.ts';
 import { createApp, listen } from './app.ts';
-import { createSnapshotter } from './snapshots.ts';
 import { loadConfig } from './config.ts';
 import { loadSummaryTools } from './summary.ts';
 import { migrate } from './db/migrate.ts';
@@ -28,6 +28,16 @@ const { config, warnings } = loaded;
 warnings.forEach(warning => process.stderr.write(`Warning: ${warning}\n`));
 
 const db = openDatabase(config.databasePath);
+const pending = pendingMigration(db);
+if (pending && config.snapshotDir) {
+	try {
+		writeLine(`Copied the database to ${copyBeforeMigration(db, config.snapshotDir)} before migrating it`);
+	} catch (error) {
+		stop(`The database wasn't migrated from version ${pending.from} to ${pending.to}, because it couldn't be copied first: ${error instanceof Error ? error.message : String(error)}`);
+	}
+} else if (pending) {
+	process.stderr.write(`Warning: snapshots are off, so the database isn't being copied before it's migrated from version ${pending.from} to ${pending.to}\n`);
+}
 const applied = migrate(db);
 writeLine(`Database ${config.databasePath}${applied.length > 0 ? `; applied ${applied.join(', ')}` : ''}`);
 

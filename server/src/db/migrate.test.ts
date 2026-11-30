@@ -18,6 +18,28 @@ describe('migrate', () => {
 		expect(getSchemaVersion(db)).toBe(loadMigrations().length);
 	});
 
+	it('leaves existing heroes and history as they were when it adds compact history', () => {
+		const db = openDatabase(':memory:');
+		migrate(db, loadMigrations().slice(0, 4));
+		db.exec(`
+			INSERT INTO rooms (id, name, join_code_hash, gm_key_hash, created_at, code_rotated_at) VALUES ('room', 'Room', 'a', 'b', 'x', 'x');
+			INSERT INTO seats (id, room_id, name, created_at) VALUES ('seat', 'room', 'Alice', 'x');
+			INSERT INTO heroes (room_id, id, seat_id, data, hash, rev, created_rev, updated_at) VALUES ('room', 'kalla', 'seat', '{}', 'h', 2, 1, 'x');
+			INSERT INTO hero_revisions (room_id, hero_id, rev, data, hash, source, created_at) VALUES ('room', 'kalla', 1, x'01', 'h1', 'device', 'x'), ('room', 'kalla', 2, x'02', 'h', 'device', 'x');
+			INSERT INTO hero_session_writes (room_id, hero_id, sid, rev, updated_at, data) VALUES ('room', 'kalla', 's1', 2, 'x', x'03'), ('room', 'kalla', 's2', 1, 'x', NULL);
+		`);
+		const rows = (table: string) => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all();
+		const [ heroes, revisions, writes ] = [ rows('heroes'), rows('hero_revisions'), rows('hero_session_writes') ];
+
+		migrate(db, loadMigrations().slice(0, 5));
+
+		expect(rows('heroes')).toEqual(heroes);
+		expect(rows('hero_revisions')).toEqual(revisions.map(row => ({ ...row, body_hash: null })));
+		expect(rows('hero_session_writes')).toEqual(writes.map(row => ({ ...row, body_hash: null, data_hash: null })));
+		expect(db.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
+		expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+	});
+
 	it('refuses a database from a newer server', () => {
 		const db = openDatabase(':memory:');
 		db.exec('PRAGMA user_version = 999');

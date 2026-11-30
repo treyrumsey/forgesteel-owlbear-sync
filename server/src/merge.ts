@@ -123,7 +123,7 @@ const mergeConditions = (base: unknown, current: unknown, incoming: unknown, con
 };
 
 // Every heroic resource feature in the hero, by feature id (the first one, if an id repeats)
-const findResources = (value: unknown, found = new Map<string, JsonObject[]>()) => {
+export const findResources = (value: unknown, found = new Map<string, JsonObject[]>()) => {
 	if (Array.isArray(value)) {
 		value.forEach(item => findResources(item, found));
 	} else if (isObject(value)) {

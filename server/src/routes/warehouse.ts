@@ -1,9 +1,9 @@
 import { type AppEnv, type Principal, type Services } from '../services.ts';
 import { DATA_KEYS, requireDevice } from './auth.ts';
+import { HistoryError, type HistoryProblem, type SaveHeroResult } from '../store/heroes.ts';
 import { type JsonObject, isObject } from '../json.ts';
 import { fail, readJson } from '../http.ts';
 import { Hono } from 'hono';
-import type { SaveHeroResult } from '../store/heroes.ts';
 import type { SeatDataKey } from '../store/seat-data.ts';
 import { bodyLimit } from 'hono/body-limit';
 
@@ -29,9 +29,36 @@ export const describeSave = (id: string, data: JsonObject, result: SaveHeroResul
 	return `  ${label} rev ${result.previousRev} -> ${result.rev} (${bases}${merge})${result.warning ? ` WARNING: ${result.warning}` : ''}`;
 };
 
+const REJECTED_BECAUSE: Record<HistoryProblem, string> = {
+	damaged: 'the server couldn\'t read the earlier version it needs to combine your changes with the latest hero',
+	missing: 'the hero has changed too much since this page loaded it to combine your changes with the latest hero'
+};
+
+// Forge Steel shows this to the player. It doesn't keep the edit itself, so say whether the server did.
+const describeRejection = (problem: HistoryProblem, kept: boolean) => {
+	const copy = kept
+		? 'The server kept a copy of this version for your GM. Reload the page before making more changes.'
+		: 'The server couldn\'t keep a copy of it either, so write down your changes, then reload the page before making more.';
+	return `This save wasn't applied, because ${REJECTED_BECAUSE[problem]}. ${copy}`;
+};
+
 export const warehouseRoutes = (s: Services) => {
 	const app = new Hono<AppEnv>();
 	const device = requireDevice(s);
+
+	// The save has already been undone, so this is a separate write. If it fails too, the player is told.
+	const rejectSave = (principal: Principal, heroId: string, data: JsonObject, error: HistoryError) => {
+		let kept = false;
+		let note = 'kept a copy';
+		try {
+			s.heroes.keepRejected({ roomId: principal.roomId, heroId: heroId, seatId: principal.seatId, deviceId: principal.deviceId, data: data, reason: error.problem });
+			kept = true;
+		} catch (keepError) {
+			note = `couldn't keep a copy: ${keepError instanceof Error ? keepError.message : String(keepError)}`;
+		}
+		s.log(`  error: save of hero ${heroId} rejected: ${error.message}; ${note}`);
+		return fail(409, describeRejection(error.problem, kept));
+	};
 
 	// Players see their own seat's heroes; the GM sees every hero in the room
 	const findVisibleHero = (principal: Principal, id: string) => {
@@ -84,14 +111,22 @@ export const warehouseRoutes = (s: Services) => {
 		}
 
 		const ownerSeatId = existing ? existing.seat_id : principal.seatId;
-		const result = s.heroes.save({
-			roomId: principal.roomId,
-			id: id,
-			ownerSeatId: ownerSeatId,
-			data: data,
-			stampRev: stampRev,
-			writer: { seatId: principal.seatId, deviceId: principal.deviceId, sid: principal.sid, source: 'device' }
-		});
+		let result: SaveHeroResult;
+		try {
+			result = s.heroes.save({
+				roomId: principal.roomId,
+				id: id,
+				ownerSeatId: ownerSeatId,
+				data: data,
+				stampRev: stampRev,
+				writer: { seatId: principal.seatId, deviceId: principal.deviceId, sid: principal.sid, source: 'device' }
+			});
+		} catch (error) {
+			if (error instanceof HistoryError) {
+				throw rejectSave(principal, id, data, error);
+			}
+			throw error;
+		}
 		s.log(describeSave(id, data, result));
 		if (result.changed) {
 			s.events.emit({ type: 'hero.changed', roomId: principal.roomId, heroId: id, seatId: ownerSeatId, rev: result.rev, sid: principal.sid, deviceId: principal.deviceId, merged: result.merged, source: 'device' });

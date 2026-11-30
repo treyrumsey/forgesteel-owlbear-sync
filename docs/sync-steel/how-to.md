@@ -27,6 +27,19 @@ While you're connected to the room, a change saved on one device shows up on the
 - **Open panels refresh themselves.** The **Resources**, **Vitals** and **Inventory** panels show changes made on another device or in Owlbear while they're open. The hero editor doesn't: close it and open it again to see them. Changes you make anywhere still save correctly.
   - To go back to Forge Steel's original panels, turn off **Live panels** on the Sync Steel page, under "This device". They then show other devices' changes only once reopened.
 
+### "Error saving hero … This save wasn't applied"
+
+Your hero wasn't changed, and neither was anyone else's work on it. The server couldn't safely combine your save with newer changes. This should be rare: usually, the page has been open while the hero changed many times on other devices.
+
+1. **Read the rest of the message.** If it says the server **couldn't** keep a copy, write down what you changed before you reload.
+2. **Reload the page** before you change anything else, so you have the latest hero.
+3. Make your changes again, and check that they save.
+4. **If it keeps happening, tell the GM.**
+
+Usually, the server keeps a copy of the rejected version. The GM can't open those copies yet; a screen for that is planned.
+
+In Owlbear, a similar problem shows "edit not saved in Forge Steel", and the token goes back to the server's values. The server doesn't keep a copy of these edits. Make the change in Forge Steel instead.
+
 ## Players: a new or lost device
 
 - **New device:** open https://syncsteel.app → **Sync Steel** → join with the code → pick **your own seat**. Your heroes load.

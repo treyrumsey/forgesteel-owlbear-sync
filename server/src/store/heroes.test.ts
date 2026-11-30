@@ -1,8 +1,14 @@
-import { PRUNE_REVISIONS_SQL, createHeroStore } from './heroes.ts';
-import { describe, expect, it } from 'vitest';
+import { type JsonObject, hashOf } from '../json.ts';
+import { PRUNE_BODIES_SQL, PRUNE_REVISIONS_SQL, REJECTED_SAVES_KEPT, type RevisionSource, createHeroStore } from './heroes.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { packHero, unpackHero } from './hero-packing.ts';
 import { createRoomStore } from './rooms.ts';
 import { migrate } from '../db/migrate.ts';
 import { openDatabase } from '../db/database.ts';
+
+// The real functions, which a test can make fail once
+vi.mock(import('./hero-packing.ts'), { spy: true });
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -10,10 +16,11 @@ const setup = (keepLast: number, dailyDays: number) => {
 	const db = openDatabase(':memory:');
 	migrate(db);
 	const clock = { now: Date.parse('2026-11-01T10:00:00Z') };
+	const logLines: string[] = [];
 	const rooms = createRoomStore(db, () => new Date(clock.now).toISOString());
 	rooms.createRoom({ id: 'room', name: 'Room', joinCodeHash: 'code', gmKeyHash: 'key' });
 	rooms.createSeat({ id: 'seat', roomId: 'room', name: 'Alice', isGm: false });
-	const heroes = createHeroStore(db, () => clock.now, { keepLast: keepLast, dailyDays: dailyDays, sessionDays: 91 });
+	const heroes = createHeroStore(db, () => clock.now, { keepLast: keepLast, dailyDays: dailyDays, sessionDays: 91 }, line => logLines.push(line));
 	const save = (damage: number) => heroes.save({
 		roomId: 'room',
 		id: 'kalla',
@@ -23,7 +30,7 @@ const setup = (keepLast: number, dailyDays: number) => {
 		writer: { seatId: 'seat', deviceId: null, sid: 's1', source: 'device' }
 	});
 	const kept = () => heroes.listRevisions('room', 'kalla').map(revision => revision.rev).sort((a, b) => a - b);
-	return { clock: clock, heroes: heroes, save: save, kept: kept };
+	return { db: db, clock: clock, heroes: heroes, save: save, kept: kept, logLines: logLines };
 };
 
 describe('hero revision retention', () => {
@@ -151,20 +158,322 @@ describe('hero merges', () => {
 		expect(current().state).toEqual({ staminaDamage: 6, notes: 'From the GM' });
 	});
 
-	it('replaces the hero, with a warning, when the base revision is no longer kept', () => {
-		const { heroes } = setup(1, 0);
-		const save = (sid: string, stampRev: number | null, damage: number) => heroes.save({
+	describe('when the base revision is no longer kept', () => {
+		// Three revisions, of which only the last is kept
+		const setupPruned = () => {
+			const { heroes, db } = setup(1, 0);
+			const save = (sid: string | null, stampRev: number | null, damage: number, source: RevisionSource = 'device') => heroes.save({
+				roomId: 'room',
+				id: 'kalla',
+				ownerSeatId: 'seat',
+				data: { id: 'kalla', name: 'Kalla', state: { staminaDamage: damage } },
+				stampRev: stampRev,
+				writer: { seatId: 'seat', deviceId: null, sid: sid, source: source }
+			});
+			save('a', null, 1);
+			save('a', 1, 2);
+			save('a', 1, 3);
+			return { heroes: heroes, db: db, save: save };
+		};
+
+		it('rejects the save, changing nothing', () => {
+			const { db, save } = setupPruned();
+			const before = dump(db);
+
+			expect(() => save('b', 1, 9)).toThrow(expect.objectContaining({ name: 'HistoryError', problem: 'missing' }));
+			expect(dump(db)).toEqual(before);
+		});
+
+		it('still saves without a merge if there\'s no base, or it\'s the current revision', () => {
+			const { save } = setupPruned();
+
+			expect(save('b', null, 9)).toMatchObject({ changed: true, rev: 4, merged: false, warning: 'no base for an update' });
+			expect(save('c', 4, 10)).toMatchObject({ changed: true, rev: 5, merged: false, warning: null });
+		});
+
+		it('still lets imports and restores replace the hero', () => {
+			const { save } = setupPruned();
+
+			expect(save(null, 1, 9, 'import')).toMatchObject({ changed: true, rev: 4, warning: null });
+			expect(save(null, 1, 10, 'restore')).toMatchObject({ changed: true, rev: 5, warning: null });
+		});
+
+		it('still saves a hero that\'s new, deleted or re-created since the base', () => {
+			const { heroes, save } = setupPruned();
+			heroes.softDelete('room', 'kalla');
+
+			expect(save('b', 1, 9)).toMatchObject({ changed: true, rev: 4, warning: 're-creates a deleted hero' });
+			expect(save('c', 1, 10)).toMatchObject({ changed: true, rev: 5, warning: 'base predates this hero\'s re-creation at rev 4' });
+			expect(heroes.save({
+				roomId: 'room',
+				id: 'new',
+				ownerSeatId: 'seat',
+				data: { id: 'new' },
+				stampRev: 7,
+				writer: { seatId: 'seat', deviceId: null, sid: 'b', source: 'device' }
+			})).toMatchObject({ changed: true, rev: 1, warning: null });
+		});
+	});
+});
+
+type Database = ReturnType<typeof setup>['db'];
+
+// Everything a save can change
+const dump = (db: Database) => [ 'heroes', 'hero_revisions', 'hero_session_writes', 'hero_bodies' ].map(table => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+
+describe('compact hero history', () => {
+	// `level` is in the body; the rest is in the part
+	const hero = (level: number, rage: number, state: JsonObject = {}): JsonObject => ({
+		id: 'kalla',
+		name: 'Kalla',
+		class: { level: level, features: [ { id: 'rage', type: 'Heroic Resource', data: { value: rage } } ] },
+		state: { staminaDamage: 0, notes: '', ...state }
+	});
+
+	const setupCompact = (keepLast = 100) => {
+		const { db, heroes, logLines, clock } = setup(keepLast, 0);
+		const save = (sid: string, stampRev: number | null, data: JsonObject) => heroes.save({
 			roomId: 'room',
 			id: 'kalla',
 			ownerSeatId: 'seat',
-			data: { id: 'kalla', name: 'Kalla', state: { staminaDamage: damage } },
+			data: data,
 			stampRev: stampRev,
 			writer: { seatId: 'seat', deviceId: null, sid: sid, source: 'device' }
 		});
-		save('a', null, 1);
-		save('a', 1, 2);
-		save('a', 1, 3);
+		const current = () => JSON.parse(heroes.get('room', 'kalla')!.data) as JsonObject;
+		const bodies = () => db.prepare('SELECT hash FROM hero_bodies ORDER BY rowid').all().map(row => row.hash);
+		return { db: db, heroes: heroes, logLines: logLines, clock: clock, save: save, current: current, bodies: bodies };
+	};
 
-		expect(save('b', 1, 9)).toMatchObject({ changed: true, merged: false, warning: 'base rev 1 is no longer kept, so this save replaced rev 3' });
+	// Rev 1, rev 2 from a laptop, and rev 3, a merged save from a phone: the phone's merge copy is what it sent
+	const setupMerged = () => {
+		const compact = setupCompact();
+		compact.save('phone', null, hero(1, 0));
+		compact.save('laptop', 1, hero(1, 0, { notes: 'From the GM' }));
+		compact.save('phone', 1, hero(2, 0, { staminaDamage: 5 }));
+		return compact;
+	};
+
+	it('shares a body between revisions and merge copies, and keeps the main hero whole', () => {
+		const { db, heroes, save, current, bodies } = setupCompact();
+
+		save('phone', null, hero(1, 0));
+		save('laptop', 1, hero(1, 2, { notes: 'From the GM' }));
+		save('phone', 1, hero(1, 0, { staminaDamage: 5 }));
+		save('phone', 3, hero(2, 2, { staminaDamage: 5, notes: 'From the GM' }));
+
+		const parts = db.prepare('SELECT data FROM hero_revisions ORDER BY rev').all().map(row => JSON.parse(gunzipSync(row.data as Uint8Array).toString('utf8')) as JsonObject);
+		expect(parts[1]).toEqual({ state: { staminaDamage: 0, notes: 'From the GM' }, resources: [ [ 'rage', [ 2 ] ] ] });
+		expect(bodies()).toHaveLength(2);
+		expect([ 1, 2, 3, 4 ].map(rev => heroes.getRevisionData('room', 'kalla', rev))).toEqual([
+			hero(1, 0),
+			hero(1, 2, { notes: 'From the GM' }),
+			hero(1, 2, { staminaDamage: 5, notes: 'From the GM' }),
+			hero(2, 2, { staminaDamage: 5, notes: 'From the GM' })
+		]);
+		expect(current()).toEqual(hero(2, 2, { staminaDamage: 5, notes: 'From the GM' }));
+	});
+
+	it('stores a merge copy compactly, and merges the session\'s next save against it', () => {
+		const { db, save, current } = setupMerged();
+
+		expect(db.prepare('SELECT body_hash, data_hash FROM hero_session_writes WHERE sid = \'phone\'').get()).toEqual({
+			body_hash: hashOf(packHero(hero(2, 0)).body),
+			data_hash: hashOf(hero(2, 0, { staminaDamage: 5 }))
+		});
+		expect(save('phone', 1, hero(2, 0, { staminaDamage: 6 }))).toMatchObject({ rev: 4, baseRev: 3 });
+		expect(current()).toEqual(hero(2, 0, { staminaDamage: 6, notes: 'From the GM' }));
+		// Once the phone's save isn't merged, its copy is the revision itself
+		save('phone', 4, hero(2, 1, { staminaDamage: 6, notes: 'From the GM' }));
+		expect(db.prepare('SELECT rev, data, body_hash, data_hash FROM hero_session_writes WHERE sid = \'phone\'').get()).toEqual({ rev: 5, data: null, body_hash: null, data_hash: null });
+	});
+
+	// Rows from before migration 005 aren't converted
+	it('still merges against whole revisions and merge copies, with or without a hash', () => {
+		const { db, heroes, save, current } = setupMerged();
+		const whole = (data: JsonObject) => gzipSync(JSON.stringify(data));
+		db.prepare('UPDATE hero_revisions SET data = ?, body_hash = NULL WHERE rev = 1').run(whole(hero(1, 0)));
+		db.prepare('UPDATE hero_session_writes SET data = ?, body_hash = NULL, data_hash = NULL WHERE sid = \'phone\'').run(whole(hero(2, 0, { staminaDamage: 5 })));
+
+		expect(heroes.getRevisionData('room', 'kalla', 1)).toEqual(hero(1, 0));
+		expect(save('tablet', 1, hero(1, 0, { surges: 3 }))).toMatchObject({ rev: 4, baseRev: 1, merged: true });
+		expect(save('phone', 1, hero(2, 0, { staminaDamage: 6 }))).toMatchObject({ rev: 5, baseRev: 3, merged: true });
+		expect(current()).toEqual(hero(2, 0, { staminaDamage: 6, notes: 'From the GM', surges: 3 }));
+	});
+
+	it('deletes a body once no revision or merge copy uses it, and not before', () => {
+		const { heroes, save, bodies } = setupCompact(1);
+		const bodyOf = (level: number) => hashOf(packHero(hero(level, 0)).body);
+
+		save('phone', null, hero(1, 0));
+		save('phone', 1, hero(2, 0));
+		expect(bodies()).toEqual([ bodyOf(2) ]);
+
+		// A deleted hero keeps its revisions, so it keeps their bodies too
+		heroes.softDelete('room', 'kalla');
+		expect(bodies()).toEqual([ bodyOf(2) ]);
+	});
+
+	it('keeps a body that only a merge copy uses, until the hero is deleted', () => {
+		const { db, heroes, save, bodies } = setupMerged();
+		const used = hashOf(packHero(hero(2, 0)).body);
+		db.prepare('DELETE FROM hero_revisions WHERE rev = 3').run();
+
+		save('tablet', null, hero(3, 0));
+		expect(bodies()).toContain(used);
+
+		heroes.softDelete('room', 'kalla');
+		expect(bodies()).not.toContain(used);
+		expect(heroes.getRevisionData('room', 'kalla', 4)).toEqual(hero(3, 0));
+	});
+
+	it('keeps each hero\'s bodies separate', () => {
+		const { db, heroes, save } = setupCompact(1);
+		const other = { ...hero(1, 0), id: 'vex' };
+		save('phone', null, hero(1, 0));
+		heroes.save({ roomId: 'room', id: 'vex', ownerSeatId: 'seat', data: other, stampRev: null, writer: { seatId: 'seat', deviceId: null, sid: 'phone', source: 'device' } });
+
+		save('phone', 1, hero(2, 0));
+
+		expect(db.prepare('SELECT hero_id FROM hero_bodies ORDER BY hero_id').all()).toEqual([ { hero_id: 'kalla' }, { hero_id: 'vex' } ]);
+		expect(heroes.getRevisionData('room', 'vex', 1)).toEqual(other);
+	});
+
+	it('finds unused bodies from the indexes, without reading every copy', () => {
+		const { db } = setupCompact();
+
+		const plan = db.prepare(`EXPLAIN QUERY PLAN ${PRUNE_BODIES_SQL}`).all({ room: 'room', hero: 'kalla' }).map(step => String(step.detail));
+
+		expect(plan).toContainEqual(expect.stringMatching(/^SEARCH b USING .*INDEX sqlite_autoindex_hero_bodies_1 \(room_id=\? AND hero_id=\?/));
+		expect(plan).toContainEqual('SEARCH r USING COVERING INDEX hero_revisions_body (room_id=? AND hero_id=? AND body_hash=?)');
+		expect(plan).toContainEqual('SEARCH w USING COVERING INDEX hero_session_writes_body (room_id=? AND hero_id=? AND body_hash=?)');
+	});
+
+	describe('stores a whole hero, and logs it,', () => {
+		const expectWhole = (compact: ReturnType<typeof setupCompact>, rev: number, data: JsonObject) => {
+			const row = compact.db.prepare('SELECT data, body_hash FROM hero_revisions WHERE rev = ?').get(rev)!;
+			expect(row.body_hash).toBeNull();
+			expect(JSON.parse(gunzipSync(row.data as Uint8Array).toString('utf8'))).toEqual(data);
+			expect(compact.heroes.getRevisionData('room', 'kalla', rev)).toEqual(data);
+			expect(compact.current()).toEqual(data);
+		};
+
+		it('when it can\'t be packed', () => {
+			const compact = setupCompact();
+			vi.mocked(packHero).mockImplementationOnce(() => {
+				throw new Error('unexpected shape');
+			});
+
+			compact.save('phone', null, hero(1, 0));
+
+			expectWhole(compact, 1, hero(1, 0));
+			expect(compact.bodies()).toEqual([]);
+			expect(compact.logLines).toEqual([ '  WARNING: stored a whole copy of hero kalla, because a compact one couldn\'t be used: unexpected shape' ]);
+		});
+
+		it('when it can\'t be rebuilt, or is rebuilt differently', () => {
+			const compact = setupCompact();
+			vi.mocked(unpackHero).mockImplementationOnce(() => hero(1, 99));
+			compact.save('phone', null, hero(1, 0));
+			vi.mocked(unpackHero).mockImplementationOnce(() => {
+				throw new Error('no match');
+			});
+			compact.save('phone', 1, hero(1, 1));
+
+			expectWhole(compact, 2, hero(1, 1));
+			expect(compact.bodies()).toEqual([]);
+			expect(compact.logLines).toEqual([ expect.stringContaining('the rebuilt hero is different'), expect.stringContaining('no match') ]);
+		});
+
+		it('when the body it would share is damaged', () => {
+			const compact = setupCompact();
+			compact.save('phone', null, hero(1, 0));
+			compact.db.exec('UPDATE hero_bodies SET data = x\'00\'');
+
+			compact.save('phone', 1, hero(1, 1));
+
+			expectWhole(compact, 2, hero(1, 1));
+			expect(compact.logLines).toHaveLength(1);
+		});
+	});
+
+	describe('rejects a save that needs damaged history, changing nothing:', () => {
+		const zipped = (value: unknown) => gzipSync(JSON.stringify(value));
+
+		it.each<[ string, (db: Database) => unknown ]>([
+			[ 'a revision that can\'t be read', db => db.exec('UPDATE hero_revisions SET data = x\'00\' WHERE rev = 1') ],
+			[ 'a revision that rebuilds as a different hero', db => db.prepare('UPDATE hero_revisions SET data = ? WHERE rev = 1').run(zipped({ state: {}, resources: [ [ 'rage', [ 5 ] ] ] })) ],
+			[ 'a whole revision that\'s a different hero', db => db.prepare('UPDATE hero_revisions SET data = ?, body_hash = NULL WHERE rev = 1').run(zipped(hero(1, 5))) ],
+			[ 'a revision that isn\'t a hero', db => db.prepare('UPDATE hero_revisions SET data = ?, body_hash = NULL WHERE rev = 1').run(zipped(null)) ],
+			[ 'a body that can\'t be read', db => db.exec('UPDATE hero_bodies SET data = x\'00\'') ],
+			[ 'a body that\'s different', db => db.prepare('UPDATE hero_bodies SET data = ?').run(zipped(packHero(hero(9, 0)).body)) ],
+			[ 'a body that\'s missing', db => db.exec('DELETE FROM hero_bodies') ]
+		])('%s', (_name, damage) => {
+			const { db, heroes, save } = setupMerged();
+			damage(db);
+			const before = dump(db);
+			const damaged = expect.objectContaining({ name: 'HistoryError', problem: 'damaged' });
+
+			expect(() => save('tablet', 1, hero(1, 1))).toThrow(damaged);
+			expect(() => heroes.getRevisionData('room', 'kalla', 1)).toThrow(damaged);
+			expect(dump(db)).toEqual(before);
+		});
+
+		it.each<[ string, string, Uint8Array | null ]>([
+			[ 'a merge copy that can\'t be read', 'data = ?', new Uint8Array([ 0 ]) ],
+			[ 'a merge copy that rebuilds as a different hero', 'data = ?', zipped({ state: {}, resources: [ [ 'rage', [ 5 ] ] ] }) ],
+			[ 'a whole merge copy with no hash that can\'t be read', 'data_hash = NULL, body_hash = NULL, data = ?', new Uint8Array([ 0 ]) ]
+		])('%s', (_name, change, data) => {
+			const { db, save } = setupMerged();
+			db.prepare(`UPDATE hero_session_writes SET ${change} WHERE sid = 'phone'`).run(data);
+			const before = dump(db);
+
+			expect(() => save('phone', 1, hero(2, 0, { staminaDamage: 6 }))).toThrow(expect.objectContaining({ name: 'HistoryError', problem: 'damaged' }));
+			expect(dump(db)).toEqual(before);
+		});
+	});
+
+	it('doesn\'t need history for a save from the current revision', () => {
+		const { db, save } = setupMerged();
+		db.exec('DELETE FROM hero_bodies');
+
+		expect(save('tablet', 3, hero(2, 1, { staminaDamage: 5, notes: 'From the GM' }))).toMatchObject({ changed: true, rev: 4, merged: false });
+	});
+});
+
+describe('rejected saves', () => {
+	const reject = (heroes: ReturnType<typeof setup>['heroes'], damage: number, heroId = 'kalla') => heroes.keepRejected({
+		roomId: 'room',
+		heroId: heroId,
+		seatId: 'seat',
+		deviceId: 'phone',
+		data: { id: heroId, state: { staminaDamage: damage } },
+		reason: 'missing'
+	});
+
+	it('are kept whole, without repeating the newest', () => {
+		const { db, heroes, save } = setup(10, 90);
+		save(1);
+		[ 5, 5, 6, 5 ].forEach(damage => reject(heroes, damage));
+
+		const rows = db.prepare('SELECT * FROM hero_rejected_saves ORDER BY id').all();
+
+		expect(rows.map(row => JSON.parse(gunzipSync(row.data as Uint8Array).toString('utf8')))).toEqual([ 5, 6, 5 ].map(damage => ({ id: 'kalla', state: { staminaDamage: damage } })));
+		expect(rows[0]).toMatchObject({ room_id: 'room', hero_id: 'kalla', seat_id: 'seat', device_id: 'phone', reason: 'missing', created_at: '2026-11-01T10:00:00.000Z' });
+	});
+
+	it('are limited to each hero\'s newest few, and never reuse an id', () => {
+		const { db, heroes, save } = setup(10, 90);
+		save(1);
+		heroes.save({ roomId: 'room', id: 'vex', ownerSeatId: 'seat', data: { id: 'vex' }, stampRev: null, writer: { seatId: 'seat', deviceId: null, sid: null, source: 'import' } });
+		reject(heroes, 0, 'vex');
+		Array.from({ length: REJECTED_SAVES_KEPT + 2 }, (_, damage) => reject(heroes, damage));
+		const ids = (heroId: string) => db.prepare('SELECT id FROM hero_rejected_saves WHERE hero_id = ? ORDER BY id').all(heroId).map(row => row.id);
+
+		expect(ids('kalla')).toEqual([ 4, 5, 6, 7, 8 ]);
+		expect(ids('vex')).toEqual([ 1 ]);
+		db.exec('DELETE FROM hero_rejected_saves');
+		reject(heroes, 1);
+		expect(ids('kalla')).toEqual([ 9 ]);
 	});
 });
