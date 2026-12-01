@@ -1,18 +1,18 @@
 # Setup and handoff
 
 Everything a new session needs to work on Sync Steel, the Forge Steel ⇄ Owlbear Rodeo sync.
-- **Phase 5 is built on `sync-steel/phase-5`, not yet merged.** Its remaining steps are under [Phase 5](#phase-5-owlbear-token--forge-steel-built). After it merges, [Next: Phase 6](#next-phase-6-hardening).
+- **Phase 5 is merged and deployed.** Its remaining checks are under [Phase 5](#phase-5-owlbear-token--forge-steel-merged). After those, [Next: Phase 6](#next-phase-6-hardening).
 - The group's how-to (players and GM) is [how-to.md](./how-to.md); both Railway services are described in [railway.md](./railway.md).
 - Decisions made since the report are in [decisions.md](./decisions.md). Background is in [plan.md](./plan.md) and the [research report](./forgesteel-owlbear-sync-report.md); the report wins over the plan, and decisions.md wins over both.
 - Phase 0 results are in [spike-results.md](./spike-results.md).
 
-## Current state (26 Nov 2026, Phase 5 built)
+## Current state (merge status as of 30 Nov 2026)
 
 | Item | State |
 |---|---|
 | Fork | [`treyrumsey/forgesteel-owlbear-sync`](https://github.com/treyrumsey/forgesteel-owlbear-sync), public, linked to `andyaiken/forgesteel` |
 | Local clone | `~/dev/forgesteel-owlbear-sync`. Remotes: `origin` (your fork) and `upstream` (`git@github.com:andyaiken/forgesteel.git`) |
-| Branches | **`main`** holds Phases 0 and 1 (PRs #1 and #2), on top of upstream `3c6b4ab` ("Dice false", 20 Nov 2026).<br>**Phase 2** merged in PR #3 (`sync-steel/phase-2`), with fixes in #4 and #5.<br>**Phase 3** (live sync) merged in PR #6 and deployed on 25 Nov 2026.<br>**Phase 4** (Owlbear, Forge Steel → token) merged in PR #7 (`41f2130b`) and deployed on 26 Nov 2026.<br>**Phase 5** (Owlbear, token → Forge Steel) is built on `sync-steel/phase-5`, not yet merged.<br>`main` has a ruleset requiring the `check` status, with no force-pushes or deletion, and auto-merge is allowed.<br>Work on **one branch per phase off `main`** and merge back by PR **with a merge commit**; never squash or rebase. `gh pr create` defaults to upstream, so pass `--repo treyrumsey/forgesteel-owlbear-sync` |
+| Branches | **`main`** holds Phases 0 and 1 (PRs #1 and #2), on top of upstream `3c6b4ab` ("Dice false", 20 Nov 2026).<br>**Phase 2** merged in PR #3 (`sync-steel/phase-2`), with fixes in #4 and #5.<br>**Phase 3** (live sync) merged in PR #6 and deployed on 25 Nov 2026.<br>**Phase 4** (Owlbear, Forge Steel → token) merged in PR #7 (`41f2130b`) and deployed on 26 Nov 2026.<br>**Phase 5** (Owlbear, token → Forge Steel) merged in PR #8 (`ffd839da`) and deployed on 27 Nov 2026, with an fs-web build fix in #9.<br>`main` has a ruleset requiring the `check` status, with no force-pushes or deletion, and auto-merge is allowed.<br>Work on **one branch per phase off `main`** and merge back by PR **with a merge commit**; never squash or rebase. `gh pr create` defaults to upstream, so pass `--repo treyrumsey/forgesteel-owlbear-sync` |
 | Name | **Sync Steel** (it was "Table Link" until Phase 1; see [decisions](./decisions.md#name-sync-steel)) |
 | Dependencies | Installed with `npm ci`, `npm ci --prefix server` and `npm ci --prefix obr-extension` on Node 26 |
 | Node | **v26.13.1 "Lithium"**, the latest stable release and the Active LTS. It's the nvm `default`. It satisfies `engines.node >= 24`. See [Node version](#node-version) |
@@ -23,7 +23,7 @@ Everything a new session needs to work on Sync Steel, the Forge Steel ⇄ Owlbea
 | GitHub CLI | Signed in as `treyrumsey`, version 2.105.0 |
 | Docker | Installed (OrbStack); the daemon isn't usually running. Railway builds `server/Dockerfile` itself |
 | Railway CLI | v5.75.0, installed with Railway's own installer (**not** Homebrew) at `~/.railway/bin/railway`, and logged in. `~/.zshrc` adds it to `PATH` by sourcing `~/.railway/env`. Agent and other non-interactive shells skip `~/.zshrc`, so run `. ~/.railway/env` first (as with `. ~/.nvm/nvm.sh`). Update it the same way it was installed, not with `brew`. This directory is linked to the `sync-steel` project; pass `--service api` or `--service fs-web` |
-| Smaller hero history and copies (4 PRs) | 1. ✅ Restoring snapshots from before a migration (PR #15, merged and deployed 29 Nov 2026).<br>2. ✅ Compact history, rejected saves and a copy before each migration: migration 005 (PR #16, merged 29 Nov 2026, Eastern time, and deployed).<br>3. ✅ Hero restore points, and a GM screen to restore them or a rejected save: migration 006 (PR #17, merged and deployed 30 Nov 2026).<br>4. Fewer database copies (3 edit days and 2 weekly): migration 007, built on `sync-steel/copy-schedule`, not yet merged.<br>See [copy schedule](./decisions.md#database-copies-after-play-3-edit-days-and-2-weekly-30-nov-2026), [compact history](./decisions.md#compact-hero-history-and-saves-rejected-instead-of-replaced-29-nov-2026) and [restore points](./decisions.md#hero-restore-points-and-the-gms-restore-screen-30-nov-2026) |
+| Smaller hero history and copies (4 PRs) | 1. ✅ Restoring snapshots from before a migration (PR #15, merged and deployed 29 Nov 2026).<br>2. ✅ Compact history, rejected saves and a copy before each migration: migration 005 (PR #16, merged 29 Nov 2026, Eastern time, and deployed).<br>3. ✅ Hero restore points, and a GM screen to restore them or a rejected save: migration 006 (PR #17, merged and deployed 30 Nov 2026).<br>4. ✅ Fewer database copies (3 edit days and 2 weekly): migration 007 (PR #18, merged and deployed 30 Nov 2026). Its first copy was made at startup. **Not yet checked on production:** a copy made after 6 hours without changes.<br>See [copy schedule](./decisions.md#database-copies-after-play-3-edit-days-and-2-weekly-30-nov-2026), [compact history](./decisions.md#compact-hero-history-and-saves-rejected-instead-of-replaced-29-nov-2026) and [restore points](./decisions.md#hero-restore-points-and-the-gms-restore-screen-30-nov-2026) |
 | Still open (optional) | E2, the Party Continuity stale-restore test (needs a paid membership); C3, player writes with Character Update removed |
 
 ### Railway
@@ -126,9 +126,9 @@ The local fork (`http://localhost:5173`) may also connect to the deployed api; i
 - **Never commit secrets.** They go in Railway variables and GitHub Actions secrets.
 - **Ricky's bridge** (`RickyTan01/forgesteel-obr-bridge`) has no license: use it as reference only and don't copy its code or images.
 
-## Phase 5, Owlbear, token → Forge Steel (built)
+## Phase 5, Owlbear, token → Forge Steel (merged)
 
-Branch `sync-steel/phase-5`, from `main` plus the Phase 4 handoff commit. Every decision is in [decisions.md](./decisions.md#phase-5-owlbear-token--forge-steel-26-nov-2026); the four open ones were confirmed with the user on 26 Nov 2026.
+Merged from `sync-steel/phase-5` in PR #8 on 27 Nov 2026. Every decision is in [decisions.md](./decisions.md#phase-5-owlbear-token--forge-steel-26-nov-2026); the four open ones were confirmed with the user on 26 Nov 2026.
 
 1. ✅ **The reverse mapping:** `HeroSummaryLogic.applyTokenPatch` writes a token's values (stamina, temporary stamina, recoveries, surges, heroic resource) and condition changes back into a hero. It's in the summary bundle, and the api loads both functions (`server/src/summary.ts`).
 2. ✅ **Patches on the hub** (`server/src/hub.ts`, `server/src/token-patch.ts`):
@@ -152,7 +152,8 @@ Branch `sync-steel/phase-5`, from `main` plus the Phase 4 handoff commit. Every 
      - the extension's own `HubClient` queuing patches until the catch-up;
      - `forwarding.test.ts`: forwarder choice, the stale guard, sparse data, clobbers, the queue's pacing and holds.
    - **The api image, built and run locally:** it loads the new bundle and applies a patch over `/live` from the extension's hub client: a Talent to 10/18 stamina, Clarity −2 and Dazed, logged as `Owlbear edit image-1: … rev 1 -> 2`.
-   - **Not yet:** in Owlbear, and production.
+   - **Production, in part (27 Nov 2026):** the api log shows Owlbear connecting to a test room, and token edits saved to a hero.
+   - **Not recorded as done:** the Owlbear checks below, and seeing a production token edit appear in the fork.
 
 **To finish:**
 1. **In Owlbear, locally** (needs the user's accounts; steps in [obr-extension/README.md](../../obr-extension/README.md#run-locally)): use a test room with Draw Steel Tools, a GM account and a player account, with the fork against the local api.
@@ -161,10 +162,10 @@ Branch `sync-steel/phase-5`, from `main` plus the Phase 4 handoff commit. Every 
    - A player's edit is sent once (the api log shows one `Owlbear edit` line).
    - A GM in two tabs doesn't apply an edit twice.
    - Pasting back an old link (an older `syncedRev`) gets the token overwritten, not sent.
-2. **PR and deploy:** open the PR (`--repo treyrumsey/forgesteel-owlbear-sync`) and merge it with a merge commit **outside a play session**. Both services deploy, and the api needs the new bundle, which `server/Dockerfile` builds.
+2. ✅ **PR and deploy:** PR #8 merged on 27 Nov 2026, and the api deployed it. fs-web's deploy failed because its image was missing `conditions.html`, so the Phase 5 extension went live with the fix in PR #9, later that day.
 3. **On production:**
-   - add `https://syncsteel.app/owlbear/manifest.json` to a test room, connect, link;
-   - check `railway logs --service api` for `Owlbear connected` and an `Owlbear edit` line;
+   - ✅ add `https://syncsteel.app/owlbear/manifest.json` to a test room, connect, link;
+   - ✅ check `railway logs --service api` for `Owlbear connected` and an `Owlbear edit` line (both there on 27 Nov 2026);
    - edit a token and see the change in the fork.
 
    This also closes Phase 4's production check. Then set up the group's room (how-to, "Owlbear").
@@ -172,7 +173,7 @@ Branch `sync-steel/phase-5`, from `main` plus the Phase 4 handoff commit. Every 
 
 ## Next: Phase 6, hardening
 
-**Goal** (report §11, item 6): rate limits, audit log views (the GM's revision, undelete and audit views, deferred from Phase 2), a restore drill, monitoring, and short how-to docs for the group. Start once Phase 5 is merged and checked on production.
+**Goal** (report §11, item 6): rate limits, audit log views (the GM's revision, undelete and audit views, deferred from Phase 2), a restore drill, monitoring, and short how-to docs for the group. Phase 5 is merged; finish [its remaining checks](#phase-5-owlbear-token--forge-steel-merged) first.
 
 ## Phase 4, Owlbear, Forge Steel → token (merged)
 
@@ -208,7 +209,7 @@ Merged from `sync-steel/phase-4` in PR #7 on 26 Nov 2026. Every decision is in [
 1. ✅ In Owlbear, locally (see Verified).
 2. ✅ PR #7 merged with a merge commit; both services deployed it on merge (26 Nov 2026, 11:34 ET). The api applied migration 003 and passes `/healthz`; `https://syncsteel.app/owlbear/manifest.json` returns 200.
 3. ✅ **Railway watch paths:** set to Phase 4's on 26 Nov 2026, with the user's OK ([railway.md](./railway.md)). Saving them redeployed both services on `41f2130b`; both came back healthy.
-4. **On production:** the user tested it in Owlbear locally, so the production check moved to [Phase 5's](#phase-5-owlbear-token--forge-steel-built). Repeat it with the PWA installed on the GM's laptop.
+4. **On production:** the user tested it in Owlbear locally, so the production check moved to [Phase 5's](#phase-5-owlbear-token--forge-steel-merged). Repeat it with the PWA installed on the GM's laptop.
 5. Optional, not yet done: the GM-leaves writer handoff with a second player account, if it wasn't part of the local test.
 
 ## Phase 3, live sync (done)
