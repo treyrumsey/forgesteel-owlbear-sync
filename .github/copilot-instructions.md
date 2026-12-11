@@ -43,6 +43,7 @@ This repo is a **public fork of [`andyaiken/forgesteel`](https://github.com/andy
     - the Sync Steel button in `src/components/panels/app-footer/app-footer.tsx`;
     - `SyncSteelProvider` wrapping `<Main>` inside `DataManagerProvider` in `src/index.tsx` (live sync).
   - Branding is applied at build time by `vite.sync-steel.config.ts` (`src/sync-steel/build/branding.ts`); never edit `index.html`, `vite.config.ts` or upstream's `public/` files for it. New files under `public/sync-steel/` are fine.
+    - Page titles, the logo and other in-app names are rewritten in upstream's source by `brandSource` in the same file. If upstream changes one of those lines, `branding.test.ts` fails: update `SOURCE_REWRITES`.
   - Don't change upstream models (e.g. `Hero`). Extend them with local types in our own files.
 - **Layout:**
   ```
