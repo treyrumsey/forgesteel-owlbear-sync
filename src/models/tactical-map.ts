@@ -25,7 +25,9 @@ export interface MapDimensions {
 	depth: number;
 }
 
-export type MapItem = MapTile | MapWall | MapZone | MapMini | MapFog;
+export type MapItem = MapTile | MapWall | MapZone | MapMini | MapFog | MapLight | MapSticker | MapFurniture;
+
+export type MapTexture = 'flagstone' | 'brick' | 'wood' | 'cave' | 'dirt' | 'mud' | 'sand' | 'grass' | 'undergrowth' | 'snow' | 'water' | 'lava' | 'metal';
 
 export interface MapTile {
 	id: string;
@@ -35,11 +37,14 @@ export interface MapTile {
 	dimensions: MapDimensions;
 	corners: 'square' | 'rounded' | 'circle';
 	content:
+		{ type: 'texture', texture: MapTexture } |
 		{ type: 'color', color: string } |
 		{ type: 'image', imageData: string } |
 		{ type: 'video', videoData: string } |
 		{ type: 'link', url: string, isVideo: boolean };
 }
+
+export type MapWallTexture = 'masonry' | 'brick' | 'rock' | 'wood' | 'earth' | 'hedge' | 'ice' | 'metal' | 'door' | 'metal-door' | 'window' | 'bars';
 
 export interface MapWall {
 	id: string;
@@ -47,6 +52,7 @@ export interface MapWall {
 	notes: string;
 	pointA: MapPosition;
 	pointB: MapPosition;
+	texture: MapWallTexture;
 	blocksLineOfSight: boolean;
 	blocksMovement: boolean;
 	isOpenable: boolean;
@@ -80,4 +86,52 @@ export interface MapFog {
 	id: string;
 	type: 'fog';
 	position: MapPosition;
+}
+
+export interface MapLight {
+	id: string;
+	type: 'light';
+	notes: string;
+	position: MapPosition;
+	radius: number;
+	color: string;
+	// 0 (or missing, for older maps) is steady; 1 is as flickery as it gets
+	flicker?: number;
+}
+
+export type MapStickerKind = 'blood-splatter' | 'blood-smear' | 'footprints' | 'claw-marks' | 'scorch' | 'cracks' | 'rubble' | 'bones' | 'webbing' | 'roots' | 'mushrooms' | 'sigil' | 'summoning-circle' | 'portal';
+
+export interface MapSticker {
+	id: string;
+	type: 'sticker';
+	notes: string;
+	kind: MapStickerKind;
+	// Centre of the sticker, in (fractional) grid squares
+	position: MapPosition;
+	// Width and height in (fractional) grid squares
+	size: number;
+	// Clockwise, in degrees
+	rotation: number;
+	// Hex colour, or empty to use the default for the kind
+	color: string;
+	seed: number;
+}
+
+export type MapFurnitureKind = 'altar' | 'barrel' | 'bed' | 'bookshelf' | 'brazier' | 'chair' | 'chest' | 'crate' | 'pillar' | 'pool' | 'rug' | 'statue' | 'table';
+
+export interface MapFurniture {
+	id: string;
+	type: 'furniture';
+	notes: string;
+	kind: MapFurnitureKind;
+	position: MapPosition;
+	// The footprint on the map, in squares (already accounts for rotation)
+	dimensions: MapDimensions;
+	// Quarter turns only: 0, 90, 180 or 270
+	rotation: number;
+	// Hex colour, or empty to use the default for the kind
+	color: string;
+	seed: number;
+	blocksMovement: boolean;
+	blocksLineOfSight: boolean;
 }

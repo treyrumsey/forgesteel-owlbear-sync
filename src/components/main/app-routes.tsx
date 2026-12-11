@@ -14,6 +14,7 @@ import { useSessionActions } from '@/hooks/use-session-actions';
 const AuthPage = lazy(() => import('@/components/pages/auth/auth-page').then(m => ({ default: m.AuthPage })));
 const BackupPage = lazy(() => import('@/components/pages/backup/backup-page').then(m => ({ default: m.BackupPage })));
 const ClocktowerPage = lazy(() => import('@/components/pages/clocktower/clocktower-page').then(m => ({ default: m.ClocktowerPage })));
+const HelpPage = lazy(() => import('@/components/pages/help/help-page').then(m => ({ default: m.HelpPage })));
 const HeroEditPage = lazy(() => import('@/components/pages/heroes/hero-edit/hero-edit-page').then(m => ({ default: m.HeroEditPage })));
 const HeroListPage = lazy(() => import('@/components/pages/heroes/hero-list/hero-list-page').then(m => ({ default: m.HeroListPage })));
 const HeroSheetPreviewPage = lazy(() => import('@/components/pages/heroes/hero-sheet/hero-sheet-preview-page').then(m => ({ default: m.HeroSheetPreviewPage })));
@@ -22,7 +23,8 @@ const LibraryEditPage = lazy(() => import('@/components/pages/library/library-ed
 const LibraryListPage = lazy(() => import('@/components/pages/library/library-list/library-list-page').then(m => ({ default: m.LibraryListPage })));
 const LibraryPrintPage = lazy(() => import('@/components/pages/library/library-print/library-print-page').then(m => ({ default: m.LibraryPrintPage })));
 const SessionDirectorPage = lazy(() => import('@/components/pages/session/director/session-director-page').then(m => ({ default: m.SessionDirectorPage })));
-const SessionPlayerPage = lazy(() => import('@/components/pages/session/player/session-player-page').then(m => ({ default: m.SessionPlayerPage })));
+const SessionJoinPage = lazy(() => import('@/components/pages/session/join/session-join-page').then(m => ({ default: m.SessionJoinPage })));
+const SessionSecondScreenPage = lazy(() => import('@/components/pages/session/second-screen/session-second-screen-page').then(m => ({ default: m.SessionSecondScreenPage })));
 const SyncSteelPage = lazy(() => import('@/sync-steel/components/sync-steel-page').then(m => ({ default: m.SyncSteelPage })));
 const TransferPage = lazy(() => import('@/components/pages/transfer/transfer-page').then(m => ({ default: m.TransferPage })));
 const WelcomePage = lazy(() => import('@/components/pages/welcome/welcome-page').then(m => ({ default: m.WelcomePage })));
@@ -45,7 +47,7 @@ export const AppRoutes = (props: Props) => {
 	const directorSourcebooks = useDirectorSourcebooks();
 	const homebrewSourcebooks = useHomebrewSourcebooks();
 
-	const { persistHero, persistHomebrewSourcebook, persistConnectionSettings } = props.persistence;
+	const { persistHero, persistHomebrewSourcebook, replaceHomebrewSourcebook, deleteHomebrewSourcebook, persistConnectionSettings } = props.persistence;
 	const {
 		createLibraryElement,
 		moveLibraryElement,
@@ -103,9 +105,9 @@ export const AppRoutes = (props: Props) => {
 		onShowHeroState,
 		onShowParty,
 		onShowReference,
-		showSourcebooks,
 		showEncounterTools,
-		showPlayerView
+		showSharing,
+		showHosting
 	} = props.modals;
 
 	return (
@@ -121,9 +123,9 @@ export const AppRoutes = (props: Props) => {
 							<WelcomePage
 								sourcebooks={sourcebooks}
 								params={footerParams}
-								onNewHero={() => newHero('')}
-								onPregen={hero => importHero(hero, '')}
-								onNewEncounter={() => createLibraryElement('encounter', '', null)}
+								addHero={newHero}
+								importHero={importHero}
+								createElement={(kind, sourcebookID, element) => createLibraryElement(kind, sourcebookID, element)}
 							/>
 						}
 					/>
@@ -214,7 +216,9 @@ export const AppRoutes = (props: Props) => {
 								<LibraryListPage
 									sourcebooks={sourcebooks}
 									params={footerParams}
-									showSourcebooks={showSourcebooks}
+									persistHomebrewSourcebook={persistHomebrewSourcebook}
+									replaceHomebrewSourcebook={replaceHomebrewSourcebook}
+									deleteHomebrewSourcebook={deleteHomebrewSourcebook}
 									showMonster={monster => onSelectMonster(undefined, monster, undefined, undefined)}
 									showEncounterTools={showEncounterTools}
 									createElement={(kind, sourcebookID, element) => createLibraryElement(kind, sourcebookID, element)}
@@ -264,7 +268,8 @@ export const AppRoutes = (props: Props) => {
 								<SessionDirectorPage
 									sourcebooks={directorSourcebooks}
 									params={footerParams}
-									showPlayerView={showPlayerView}
+									showSharing={showSharing}
+									showHosting={showHosting}
 									startEncounter={startEncounter}
 									startMontage={startMontage}
 									startNegotiation={startNegotiation}
@@ -283,13 +288,27 @@ export const AppRoutes = (props: Props) => {
 						/>
 						<Route
 							path='player'
+							element={<Navigate to='/session/second-screen' replace={true} />}
+						/>
+						<Route
+							path='second-screen'
 							element={
-								<SessionPlayerPage
+								<SessionSecondScreenPage
 									sourcebooks={directorSourcebooks}
 									params={footerParams}
 								/>
 							}
 						/>
+						<Route path='join'>
+							<Route
+								index={true}
+								element={<SessionJoinPage sourcebooks={directorSourcebooks} params={footerParams} />}
+							/>
+							<Route
+								path=':code'
+								element={<SessionJoinPage sourcebooks={directorSourcebooks} params={footerParams} />}
+							/>
+						</Route>
 					</Route>
 					<Route
 						path='oauth-redirect'
@@ -312,6 +331,10 @@ export const AppRoutes = (props: Props) => {
 					<Route
 						path='clocktower'
 						element={<ClocktowerPage params={footerParams} />}
+					/>
+					<Route
+						path='help/:topicID?'
+						element={<HelpPage params={footerParams} />}
 					/>
 					<Route path='sync-steel' element={<SyncSteelPage params={footerParams} connectionSettings={connectionSettings} persistConnectionSettings={persistConnectionSettings} />} />
 				</Route>

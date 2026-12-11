@@ -1,7 +1,7 @@
 import { Ability, AbilityDistance, AbilitySectionField, AbilitySectionPackage, AbilitySectionRoll, AbilitySectionText, AbilityType } from '@/models/ability';
 import { Encounter, EncounterGroup, EncounterObjective } from '@/models/encounter';
 import { Kit, KitDamageBonus } from '@/models/kit';
-import { MapFog, MapMini, MapTile, MapWall, MapZone, TacticalMap } from '@/models/tactical-map';
+import { MapFog, MapFurniture, MapFurnitureKind, MapLight, MapMini, MapSticker, MapStickerKind, MapTile, MapWall, MapZone, TacticalMap } from '@/models/tactical-map';
 import { MonsterFilter, TerrainFilter } from '@/models/filter';
 import { Montage, MontageChallenge, MontageSection } from '@/models/montage';
 import { Project, ProjectProgress } from '@/models/project';
@@ -67,7 +67,6 @@ import { SubClass } from '@/models/subclass';
 import { Summon } from '@/models/summon';
 import { TerrainCategory } from '@/enums/terrain-category';
 import { TerrainRoleType } from '@/enums/terrain-role-type';
-import { Tip } from '@/models/tip';
 import { Title } from '@/models/title';
 import { TutorialMode } from '@/enums/tutorial-mode';
 import { Utils } from '@/utils/utils';
@@ -683,7 +682,6 @@ export class FactoryLogic {
 			groups: [],
 			terrain: [],
 			heroes: [],
-			// eslint-disable-next-line @typescript-eslint/no-deprecated -- Retained for legacy encounter migration.
 			objective: null,
 			notes: [
 				FactoryLogic.createElement('Tactics'),
@@ -996,8 +994,8 @@ export class FactoryLogic {
 			},
 			corners: 'square',
 			content: {
-				type: 'color',
-				color: 'C8C8C8FF'
+				type: 'texture',
+				texture: 'flagstone'
 			}
 		};
 	};
@@ -1009,6 +1007,7 @@ export class FactoryLogic {
 			notes: '',
 			pointA: { x: 0, y: 0, z: 0 },
 			pointB: { x: 0, y: 0, z: 0 },
+			texture: 'masonry',
 			blocksLineOfSight: true,
 			blocksMovement: true,
 			isOpenable: false,
@@ -1055,6 +1054,80 @@ export class FactoryLogic {
 		};
 	};
 
+	static createMapLight = (): MapLight => {
+		return {
+			id: Utils.guid(),
+			type: 'light',
+			notes: '',
+			position: {
+				x: 0,
+				y: 0,
+				z: 0
+			},
+			radius: 6,
+			color: 'FFA040'
+		};
+	};
+
+	static createMapFurniture = (kind: MapFurnitureKind): MapFurniture => {
+		const defaults: Record<MapFurnitureKind, { width: number, height: number, blocksMovement: boolean, blocksLineOfSight: boolean }> = {
+			altar: { width: 2, height: 1, blocksMovement: true, blocksLineOfSight: false },
+			barrel: { width: 1, height: 1, blocksMovement: true, blocksLineOfSight: false },
+			bed: { width: 1, height: 2, blocksMovement: true, blocksLineOfSight: false },
+			bookshelf: { width: 2, height: 1, blocksMovement: true, blocksLineOfSight: true },
+			brazier: { width: 1, height: 1, blocksMovement: true, blocksLineOfSight: false },
+			chair: { width: 1, height: 1, blocksMovement: false, blocksLineOfSight: false },
+			chest: { width: 1, height: 1, blocksMovement: true, blocksLineOfSight: false },
+			crate: { width: 1, height: 1, blocksMovement: true, blocksLineOfSight: false },
+			pillar: { width: 1, height: 1, blocksMovement: true, blocksLineOfSight: true },
+			pool: { width: 3, height: 3, blocksMovement: false, blocksLineOfSight: false },
+			rug: { width: 3, height: 2, blocksMovement: false, blocksLineOfSight: false },
+			statue: { width: 1, height: 1, blocksMovement: true, blocksLineOfSight: true },
+			table: { width: 2, height: 1, blocksMovement: true, blocksLineOfSight: false }
+		};
+		const d = defaults[kind];
+
+		return {
+			id: Utils.guid(),
+			type: 'furniture',
+			notes: '',
+			kind: kind,
+			position: {
+				x: 0,
+				y: 0,
+				z: 0
+			},
+			dimensions: {
+				width: d.width,
+				height: d.height,
+				depth: 1
+			},
+			rotation: 0,
+			color: '',
+			seed: Math.floor(Math.random() * 100000),
+			blocksMovement: d.blocksMovement,
+			blocksLineOfSight: d.blocksLineOfSight
+		};
+	};
+
+	static createMapSticker = (kind: MapStickerKind): MapSticker => {
+		return {
+			id: Utils.guid(),
+			type: 'sticker',
+			notes: '',
+			kind: kind,
+			position: {
+				x: 0,
+				y: 0,
+				z: 0
+			},
+			size: 2,
+			rotation: 0,
+			color: '',
+			seed: Math.floor(Math.random() * 100000)
+		};
+	};
+
 	static createMapFog = (): MapFog => {
 		return {
 			id: Utils.guid(),
@@ -1067,20 +1140,11 @@ export class FactoryLogic {
 		};
 	};
 
-	static createTip = (data: { content: string, image: string, isNew?: boolean }): Tip => {
-		return {
-			content: data.content,
-			image: data.image,
-			isNew: data.isNew || false
-		};
-	};
-
 	static createOptions = (): Options => {
 		return {
 			// App
 			cookieConsent: false,
 			showDataSource: false,
-			showTips: true,
 			show3DDice: true,
 			// Hero
 			shownStandardAbilities: [],
@@ -1088,7 +1152,6 @@ export class FactoryLogic {
 			// Hero: Modern Sheet
 			singlePage: false,
 			showSkillsInGroups: false,
-			showSources: true,
 			compactView: false,
 			abilityWidth: PanelWidth.Medium,
 			// Hero: Classic Sheet
@@ -1115,9 +1178,11 @@ export class FactoryLogic {
 			heroCount: 4,
 			heroLevel: 1,
 			heroVictories: 0,
-			// Tactical Map
-			gridSize: 50,
-			playerGridSize: 50,
+			// Library
+			showLibrarySidebar: true,
+			showOfficialSourcebooksToolbar: false,
+			showThirdPartySourcebooksToolbar: false,
+			showHomebrewSourcebooksToolbar: false,
 			// Homebrewing
 			showClipboardOptions: false
 		};

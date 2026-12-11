@@ -1,8 +1,9 @@
 import { Alert, Button, Divider, Drawer, Flex, Space, Tabs } from 'antd';
-import { EditFilled, EditOutlined, InfoCircleOutlined, PlusOutlined } from '@ant-design/icons';
+import { EditFilled, EditOutlined, InfoCircleOutlined, MenuFoldOutlined, MenuUnfoldOutlined, PlusOutlined, RedoOutlined, UndoOutlined, UsergroupAddOutlined } from '@ant-design/icons';
 import { Encounter, EncounterGroup } from '@/models/encounter';
 import { EncounterGroupHero, EncounterGroupMonster, EncounterGroupTerrain } from '@/components/panels/encounter-group/encounter-group-panel';
 import { ReactNode, useState } from 'react';
+import { useHeroes, useOptions } from '@/contexts/data-context';
 import { AbilityPanel } from '@/components/panels/elements/ability-panel/ability-panel';
 import { AbilityUsage } from '@/enums/ability-usage';
 import { ButtonGroup } from '@/components/controls/button-group/button-group';
@@ -12,6 +13,8 @@ import { ElementEditPanel } from '../../edit/element-edit/element-edit-panel';
 import { Empty } from '@/components/controls/empty/empty';
 import { EncounterDifficultyPanel } from '@/components/panels/encounter-difficulty/encounter-difficulty-panel';
 import { EncounterLogic } from '@/logic/encounter-logic';
+import { EncounterObjectiveBar } from '@/components/panels/run/encounter-objective-bar/encounter-objective-bar';
+import { EncounterObjectiveLogic } from '@/logic/encounter-objective-logic';
 import { EncounterSlot } from '@/models/encounter';
 import { EncounterTurnModal } from '@/components/modals/encounter-turn/encounter-turn-modal';
 import { FactionType } from '@/enums/faction-type';
@@ -38,6 +41,7 @@ import { MonsterSelectModal } from '@/components/modals/select/monster-select/mo
 import { NumberSpin } from '@/components/controls/number-spin/number-spin';
 import { PanelMode } from '@/enums/panel-mode';
 import { SelectablePanel } from '@/components/controls/selectable-panel/selectable-panel';
+import { SessionLogic } from '@/logic/session-logic';
 import { Sourcebook } from '@/models/sourcebook';
 import { SourcebookLogic } from '@/logic/sourcebook-logic';
 import { StatsRow } from '@/components/panels/stats-row/stats-row';
@@ -45,7 +49,8 @@ import { Terrain } from '@/models/terrain';
 import { TerrainModal } from '@/components/modals/terrain/terrain-modal';
 import { Utils } from '@/utils/utils';
 import { useIsSmall } from '@/hooks/use-is-small';
-import { useOptions } from '@/contexts/data-context';
+import { useMediaQuery } from '@/hooks/use-media-query';
+import { useUndoHistory } from '@/hooks/use-undo-history';
 
 import './encounter-run-panel.scss';
 
@@ -60,14 +65,25 @@ interface Props {
 	sourcebooks: Sourcebook[];
 	onChange: (encounter: Encounter) => void;
 	showTools?: (tool: string) => void;
+	onFinish?: () => void;
 }
 
 export const EncounterRunPanel = (props: Props) => {
 	const isSmall = useIsSmall();
 	const options = useOptions();
-	const [ encounter, setEncounter ] = useState<Encounter>(Utils.copy(props.encounter));
+	const history = useUndoHistory<Encounter>(Utils.copy(props.encounter), props.onChange);
+	const encounter = history.value;
+	const updateEncounter = (value: Encounter) => {
+		history.set(value);
+		props.onChange(value);
+	};
+	const heroes = useHeroes();
 	const [ tab, setTab ] = useState<string>('combatants');
-	const [ showSidebar, setShowSidebar ] = useState<boolean>(true);
+	// The sidebar takes a fixed 400px, which squeezes the combatant list on a tablet, so it starts
+	// hidden on narrower screens - until the director picks for themselves, which then sticks
+	const isNarrow = useMediaQuery('(max-width: 1200px)');
+	const [ sidebarChoice, setSidebarChoice ] = useState<boolean | null>(null);
+	const showSidebar = sidebarChoice ?? !isNarrow;
 	const [ addingHeroes, setAddingHeroes ] = useState<boolean>(false);
 	const [ addingMonsters, setAddingMonsters ] = useState<boolean>(false);
 	const [ selectingGroup, setSelectingGroup ] = useState<boolean>(false);
@@ -83,15 +99,13 @@ export const EncounterRunPanel = (props: Props) => {
 	const setRound = (value: number) => {
 		const copy = Utils.copy(encounter);
 		copy.round = value;
-		setEncounter(copy);
-		props.onChange(copy);
+		updateEncounter(copy);
 	};
 
 	const setMalice = (value: number) => {
 		const copy = Utils.copy(encounter);
 		copy.malice = value;
-		setEncounter(copy);
-		props.onChange(copy);
+		updateEncounter(copy);
 	};
 
 	const nextTurn = () => {
@@ -104,8 +118,7 @@ export const EncounterRunPanel = (props: Props) => {
 			h.state.controlledSlots = [];
 			copy.heroes.push(h);
 		});
-		setEncounter(copy);
-		props.onChange(copy);
+		updateEncounter(copy);
 	};
 
 	const addSlot = (monster: Monster) => {
@@ -124,8 +137,47 @@ export const EncounterRunPanel = (props: Props) => {
 		const copy = Utils.copy(encounter);
 		copy.groups.push(group);
 
-		setEncounter(copy);
-		props.onChange(copy);
+		updateEncounter(copy);
+	};
+
+	const getRescaleNotice = () => {
+		const suggestion = SessionLogic.getRescaleSuggestion(encounter, props.sourcebooks, options, heroes);
+		if (!suggestion) {
+			return null;
+		}
+
+		const describeParty = (party: { count: number, level: number }) => `${party.count} ${party.count === 1 ? 'hero' : 'heroes'} at level ${party.level}`;
+		const { from, to, fromDifficulty, toDifficulty } = suggestion;
+
+		// Keeping the monsters as they are: this copy is now for the heroes playing it, which also
+		// stops the note coming back when the director looks away and back again
+		const keep = () => {
+			const copy = Utils.copy(encounter);
+			copy.party = { count: to.count, level: to.level, victories: to.victories };
+			updateEncounter(copy);
+		};
+
+		return (
+			<Alert
+				className='rescale-notice'
+				type='info'
+				showIcon={true}
+				closable={{ onClose: keep }}
+				title={
+					fromDifficulty === toDifficulty
+						? `This encounter was built for ${describeParty(from)}; you have ${describeParty(to)}. It's still ${toDifficulty}, but the monsters were picked for level ${from.level}.`
+						: `This encounter was built for ${describeParty(from)}; with ${describeParty(to)} it's ${toDifficulty} rather than ${fromDifficulty}.`
+				}
+				action={
+					<Button
+						size='small'
+						onClick={() => updateEncounter(SessionLogic.rescaleStartedEncounter(encounter, props.sourcebooks, from, to, fromDifficulty))}
+					>
+						Rescale to keep it {fromDifficulty}
+					</Button>
+				}
+			/>
+		);
 	};
 
 	const getControlSection = () => {
@@ -162,6 +214,7 @@ export const EncounterRunPanel = (props: Props) => {
 		};
 
 		const victory = EncounterLogic.getEncounterVictory(encounter);
+		const objectiveReason = encounter.objective ? EncounterObjectiveLogic.getStatus(encounter).reason : null;
 
 		return (
 			<StatsRow>
@@ -171,12 +224,19 @@ export const EncounterRunPanel = (props: Props) => {
 				{
 					victory ?
 						<Alert
-							className='initiative-button'
+							className='initiative-button victory-alert'
 							type='info'
 							showIcon={true}
 							title={(
-								<div>
-									The <b>{victory}</b> have won this encounter.
+								<div className='victory-content'>
+									<div>
+										The <b>{victory}</b> have won this encounter.{objectiveReason ? ` ${objectiveReason}.` : ''}
+									</div>
+									{
+										props.onFinish ?
+											<Button size='small' type='primary' onClick={props.onFinish}>{victory === 'heroes' ? 'Finish and award victories' : 'Finish'}</Button>
+											: null
+									}
 								</div>
 							)}
 						/>
@@ -217,15 +277,13 @@ export const EncounterRunPanel = (props: Props) => {
 					});
 					copy.groups.splice(index + 1, 0, groupCopy);
 				}
-				setEncounter(copy);
-				props.onChange(copy);
+				updateEncounter(copy);
 			};
 
 			const deleteGroup = () => {
 				const copy = Utils.copy(encounter);
 				copy.groups = copy.groups.filter(g => g.id !== group.id);
-				setEncounter(copy);
-				props.onChange(copy);
+				updateEncounter(copy);
 			};
 
 			const setGroupName = (value: string) => {
@@ -233,8 +291,28 @@ export const EncounterRunPanel = (props: Props) => {
 				copy.groups
 					.filter(g => g.id === group.id)
 					.forEach(g => g.name = value);
-				setEncounter(copy);
-				props.onChange(copy);
+				updateEncounter(copy);
+			};
+
+			const setGroupColor = (value: string | undefined) => {
+				const copy = Utils.copy(encounter);
+				copy.groups
+					.filter(g => g.id === group.id)
+					.forEach(g => g.color = value);
+				updateEncounter(copy);
+			};
+
+			const setGroupArrivesInRound = (value: number | undefined) => {
+				const copy = Utils.copy(encounter);
+				copy.groups
+					.filter(g => g.id === group.id)
+					.forEach(g => {
+						g.arrivesInRound = value;
+						if (value) {
+							g.encounterState = 'ready';
+						}
+					});
+				updateEncounter(copy);
 			};
 
 			const setGroupFaction = (value: FactionType) => {
@@ -242,8 +320,7 @@ export const EncounterRunPanel = (props: Props) => {
 				copy.groups
 					.filter(g => g.id === group.id)
 					.forEach(g => g.faction = value);
-				setEncounter(copy);
-				props.onChange(copy);
+				updateEncounter(copy);
 			};
 
 			const setGroupEncounterState = (value: 'ready' | 'current' | 'finished') => {
@@ -251,8 +328,7 @@ export const EncounterRunPanel = (props: Props) => {
 				copy.groups
 					.filter(g => g.id === group.id)
 					.forEach(g => g.encounterState = value);
-				setEncounter(copy);
-				props.onChange(copy);
+				updateEncounter(copy);
 			};
 
 			const setDefeated = (monster: Monster, value: boolean) => {
@@ -263,8 +339,7 @@ export const EncounterRunPanel = (props: Props) => {
 					.flatMap(s => s.monsters)
 					.filter(m => m.id === monster.id)
 					.forEach(m => m.state.defeated = value);
-				setEncounter(copy);
-				props.onChange(copy);
+				updateEncounter(copy);
 			};
 
 			const setHidden = (monster: Monster, value: boolean) => {
@@ -275,8 +350,7 @@ export const EncounterRunPanel = (props: Props) => {
 					.flatMap(s => s.monsters)
 					.filter(m => m.id === monster.id)
 					.forEach(m => m.state.hidden = value);
-				setEncounter(copy);
-				props.onChange(copy);
+				updateEncounter(copy);
 			};
 
 			const removeMonster = (slot: EncounterSlot, monster: Monster) => {
@@ -291,8 +365,7 @@ export const EncounterRunPanel = (props: Props) => {
 						// A squad with no monsters left in it goes too
 						g.slots = g.slots.filter(s => (s.id !== slot.id) || (s.monsters.length > 0));
 					});
-				setEncounter(copy);
-				props.onChange(copy);
+				updateEncounter(copy);
 			};
 
 			const moveSlot = (slot: EncounterSlot, toGroupID: string) => {
@@ -313,8 +386,7 @@ export const EncounterRunPanel = (props: Props) => {
 					}
 				}
 
-				setEncounter(copy);
-				props.onChange(copy);
+				updateEncounter(copy);
 			};
 
 			const copySlot = (slot: EncounterSlot, toGroupID: string) => {
@@ -337,8 +409,7 @@ export const EncounterRunPanel = (props: Props) => {
 					}
 				}
 
-				setEncounter(copy);
-				props.onChange(copy);
+				updateEncounter(copy);
 			};
 
 			return (
@@ -355,6 +426,8 @@ export const EncounterRunPanel = (props: Props) => {
 					onSelectMinionSlot={setSelectedMinionSlot}
 					onSetName={(_group, value) => setGroupName(value)}
 					onSetFaction={(_group, value) => setGroupFaction(value)}
+					onSetColor={(_group, value) => setGroupColor(value)}
+					onSetArrivesInRound={(_group, value) => setGroupArrivesInRound(value)}
 					onSetState={(_group, value) => setGroupEncounterState(value)}
 					onDuplicate={duplicateGroup}
 					onDelete={deleteGroup}
@@ -371,8 +444,7 @@ export const EncounterRunPanel = (props: Props) => {
 			const deleteHero = (hero: Hero) => {
 				const copy = Utils.copy(encounter);
 				copy.heroes = copy.heroes.filter(h => h.id !== hero.id);
-				setEncounter(copy);
-				props.onChange(copy);
+				updateEncounter(copy);
 			};
 
 			const setEncounterState = (hero: Hero, value: 'ready' | 'current' | 'finished') => {
@@ -380,8 +452,7 @@ export const EncounterRunPanel = (props: Props) => {
 				copy.heroes
 					.filter(h => h.id === hero.id)
 					.forEach(h => h.state.encounterState = value);
-				setEncounter(copy);
-				props.onChange(copy);
+				updateEncounter(copy);
 			};
 
 			const addSquad = (hero: Hero, monster: Monster, count: number) => {
@@ -397,8 +468,7 @@ export const EncounterRunPanel = (props: Props) => {
 						}
 						h.state.controlledSlots.push(slot);
 					});
-				setEncounter(copy);
-				props.onChange(copy);
+				updateEncounter(copy);
 			};
 
 			const addMonsterToSquad = (hero: Hero, slotID: string) => {
@@ -423,8 +493,7 @@ export const EncounterRunPanel = (props: Props) => {
 								}
 							});
 					});
-				setEncounter(copy);
-				props.onChange(copy);
+				updateEncounter(copy);
 			};
 
 			const removeSquad = (hero: Hero, slotID: string) => {
@@ -432,8 +501,7 @@ export const EncounterRunPanel = (props: Props) => {
 				copy.heroes
 					.filter(h => h.id === hero.id)
 					.forEach(h => h.state.controlledSlots = h.state.controlledSlots.filter(s => s.id !== slotID));
-				setEncounter(copy);
-				props.onChange(copy);
+				updateEncounter(copy);
 			};
 
 			const removeMonsterFromSquad = (hero: Hero, slotID: string, monsterID: string) => {
@@ -448,8 +516,7 @@ export const EncounterRunPanel = (props: Props) => {
 						// A squad with no monsters left in it goes too
 						h.state.controlledSlots = h.state.controlledSlots.filter(s => (s.id !== slotID) || (s.monsters.length > 0));
 					});
-				setEncounter(copy);
-				props.onChange(copy);
+				updateEncounter(copy);
 			};
 
 			const setMonsterDefeated = (monster: Monster, value: boolean) => {
@@ -460,7 +527,7 @@ export const EncounterRunPanel = (props: Props) => {
 					.flatMap(s => s.monsters)
 					.filter(m => m.id === monster.id)
 					.forEach(m => m.state.defeated = value);
-				setEncounter(copy);
+				updateEncounter(copy);
 			};
 
 			const setMonsterHidden = (monster: Monster, value: boolean) => {
@@ -471,7 +538,7 @@ export const EncounterRunPanel = (props: Props) => {
 					.flatMap(s => s.monsters)
 					.filter(m => m.id === monster.id)
 					.forEach(m => m.state.hidden = value);
-				setEncounter(copy);
+				updateEncounter(copy);
 			};
 
 			return (
@@ -504,9 +571,36 @@ export const EncounterRunPanel = (props: Props) => {
 		}
 
 		const combatants = EncounterLogic.getCombatants(encounter);
+		if (combatants.some(c => c.section === 'reinforcements')) {
+			sections.push('reinforcements');
+		}
+
+		const groupLabel = (group: EncounterGroup) => group.name || `Group ${encounter.groups.indexOf(group) + 1}`;
+
+		const bringInNow = (group: EncounterGroup) => {
+			const copy = Utils.copy(encounter);
+			copy.groups
+				.filter(g => g.id === group.id)
+				.forEach(g => {
+					g.arrivesInRound = undefined;
+					g.encounterState = 'ready';
+				});
+			updateEncounter(copy);
+		};
+
+		const arriving = EncounterLogic.getArrivingGroups(encounter);
 
 		return (
 			<div className='encounter-groups'>
+				{
+					arriving.length > 0 ?
+						<Alert
+							type='warning'
+							showIcon={true}
+							title={`Reinforcements arrive this round: ${arriving.map(groupLabel).join(', ')}`}
+						/>
+						: null
+				}
 				{
 					sections.map(section => {
 						let heading = '';
@@ -523,6 +617,9 @@ export const EncounterRunPanel = (props: Props) => {
 							case 'defeated':
 								heading = 'Defeated';
 								break;
+							case 'reinforcements':
+								heading = 'Reinforcements';
+								break;
 						}
 
 						return (
@@ -535,7 +632,24 @@ export const EncounterRunPanel = (props: Props) => {
 											switch (c.type) {
 												case 'group': {
 													const group = encounter.groups.find(g => g.id === c.id);
-													return group ? getMonsterGroup(group, encounter.groups.indexOf(group)) : null;
+													if (!group) {
+														return null;
+													}
+													if (c.section === 'reinforcements') {
+														return (
+															<div key={group.id} className='reinforcement-group'>
+																<Flex align='center' justify='space-between' className='reinforcement-info'>
+																	<div className='reinforcement-caption'>
+																		Joins at the start of round {group.arrivesInRound}
+																		{group.arrivesInRound! - encounter.round === 1 ? ' (next round)' : ` (in ${group.arrivesInRound! - encounter.round} rounds)`}
+																	</div>
+																	<Button size='small' onClick={() => bringInNow(group)}>Bring in now</Button>
+																</Flex>
+																{getMonsterGroup(group, encounter.groups.indexOf(group))}
+															</div>
+														);
+													}
+													return getMonsterGroup(group, encounter.groups.indexOf(group));
 												}
 												case 'hero': {
 													const hero = encounter.heroes.find(h => h.id === c.id);
@@ -575,8 +689,7 @@ export const EncounterRunPanel = (props: Props) => {
 						ts.terrain.push(terrainCopy);
 					}
 				});
-				setEncounter(copy);
-				props.onChange(copy);
+				updateEncounter(copy);
 			};
 
 			const deleteTerrain = () => {
@@ -584,8 +697,7 @@ export const EncounterRunPanel = (props: Props) => {
 				copy.terrain.forEach(ts => {
 					ts.terrain = ts.terrain.filter(t => t.id !== terrain.id);
 				});
-				setEncounter(copy);
-				props.onChange(copy);
+				updateEncounter(copy);
 			};
 
 			return (
@@ -617,8 +729,7 @@ export const EncounterRunPanel = (props: Props) => {
 					name: '',
 					description: ''
 				});
-				setEncounter(copy);
-				props.onChange(copy);
+				updateEncounter(copy);
 			};
 
 			const setNote = (note: Element) => {
@@ -627,8 +738,7 @@ export const EncounterRunPanel = (props: Props) => {
 				if (index !== -1) {
 					copy.notes[index] = note;
 				}
-				setEncounter(copy);
-				props.onChange(copy);
+				updateEncounter(copy);
 			};
 
 			return (
@@ -710,7 +820,7 @@ export const EncounterRunPanel = (props: Props) => {
 				.filter(m => {
 					return MonsterLogic.getFeatures(m)
 						.filter(f => f.type === FeatureType.Ability)
-						.some(f => f.data.ability.type.usage === AbilityUsage.Trigger);
+						.some(f => f.data.ability.type.usage === AbilityUsage.VillainAction);
 				})
 				.forEach(m => (
 					MonsterLogic.getFeatures(m)
@@ -839,7 +949,7 @@ export const EncounterRunPanel = (props: Props) => {
 										updateCurrentMalice={value => {
 											const copy = Utils.copy(encounter);
 											copy.malice = value;
-											setEncounter(copy);
+											updateEncounter(copy);
 										}}
 									/>
 								))
@@ -881,15 +991,21 @@ export const EncounterRunPanel = (props: Props) => {
 							extra={
 								<ButtonGroup
 									buttons={[
+										{ type: 'button', icon: <UndoOutlined />, tooltip: 'Undo (Ctrl+Z)', disabled: !history.canUndo, onClick: history.undo },
+										{ type: 'button', icon: <RedoOutlined />, tooltip: 'Redo (Ctrl+Shift+Z)', disabled: !history.canRedo, onClick: history.redo },
 										{ type: 'button', label: 'Minis', disabled: !props.showTools, onClick: () => props.showTools!('minis') },
-										{ type: 'button', label: showSidebar ? 'Hide Sidebar' : 'Show Sidebar', onClick: () => setShowSidebar(!showSidebar) }
+										isSmall ?
+											{ type: 'button', icon: showSidebar ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />, tooltip: showSidebar ? 'Hide Sidebar' : 'Show Sidebar', onClick: () => setSidebarChoice(!showSidebar) }
+											: { type: 'button', label: showSidebar ? 'Hide Sidebar' : 'Show Sidebar', onClick: () => setSidebarChoice(!showSidebar) }
 									]}
 								/>
 							}
 						>
 							{encounter.name || 'Unnamed Encounter'}
 						</HeaderText>
+						{getRescaleNotice()}
 						{getControlSection()}
+						<EncounterObjectiveBar encounter={encounter} sourcebooks={props.sourcebooks} onChange={updateEncounter} />
 						<Tabs
 							items={[
 								{
@@ -909,8 +1025,9 @@ export const EncounterRunPanel = (props: Props) => {
 								tab === 'combatants' ?
 									<ButtonGroup
 										buttons={[
-											{ type: 'button', label: 'Add hero(es)', onClick: () => setAddingHeroes(true) },
-											{ type: 'button', label: 'Add a monster', onClick: () => setAddingMonsters(true) }
+											// Icon-only on a phone, or the labels push the Combatants and Terrain tabs off-screen
+											{ type: 'button', label: isSmall ? undefined : 'Add hero(es)', icon: isSmall ? <UsergroupAddOutlined /> : undefined, tooltip: isSmall ? 'Add hero(es)' : undefined, onClick: () => setAddingHeroes(true) },
+											{ type: 'button', label: isSmall ? undefined : 'Add a monster', icon: isSmall ? <PlusOutlined /> : undefined, tooltip: isSmall ? 'Add a monster' : undefined, onClick: () => setAddingMonsters(true) }
 										]}
 									/>
 									: null
@@ -918,7 +1035,7 @@ export const EncounterRunPanel = (props: Props) => {
 						/>
 					</div>
 					{
-						showSidebar ?
+						showSidebar && !isSmall ?
 							<div style={{ flex: '0 0 400px', height: '100%', overflowY: 'auto' }}>
 								{getSidebar()}
 							</div>
@@ -926,6 +1043,12 @@ export const EncounterRunPanel = (props: Props) => {
 					}
 				</Flex>
 			</div>
+			{/* There's no room beside the encounter on a phone, so there the sidebar opens over it */}
+			<Drawer open={isSmall && showSidebar} onClose={() => setSidebarChoice(false)} closeIcon={null}>
+				<div style={{ padding: '10px' }}>
+					{getSidebar()}
+				</div>
+			</Drawer>
 			<Drawer open={addingHeroes} onClose={() => setAddingHeroes(false)} closeIcon={null} size={500}>
 				<HeroSelectModal
 					sourcebooks={props.sourcebooks}
@@ -953,8 +1076,7 @@ export const EncounterRunPanel = (props: Props) => {
 						<EncounterTurnModal
 							encounter={encounter}
 							updateEncounter={enc => {
-								setEncounter(enc);
-								props.onChange(enc);
+								updateEncounter(enc);
 							}}
 							onClose={() => setSelectingGroup(false)}
 						/>
@@ -999,12 +1121,11 @@ export const EncounterRunPanel = (props: Props) => {
 									});
 								});
 
-								setEncounter(copy);
-								props.onChange(copy);
+								updateEncounter(copy);
 							}}
 							updateEncounter={encounter => {
 								const copy = Utils.copy(encounter);
-								setEncounter(copy);
+								updateEncounter(copy);
 							}}
 						/>
 						: null
@@ -1024,8 +1145,7 @@ export const EncounterRunPanel = (props: Props) => {
 								if (index !== -1) {
 									copy.heroes[index] = hero;
 								}
-								setEncounter(copy);
-								props.onChange(copy);
+								updateEncounter(copy);
 							}}
 						/>
 						: null
@@ -1047,8 +1167,7 @@ export const EncounterRunPanel = (props: Props) => {
 										slot.terrain[index] = terrain;
 									}
 								});
-								setEncounter(copy);
-								props.onChange(copy);
+								updateEncounter(copy);
 							}}
 						/>
 						: null
@@ -1077,8 +1196,7 @@ export const EncounterRunPanel = (props: Props) => {
 									}
 								});
 
-								setEncounter(copy);
-								props.onChange(copy);
+								updateEncounter(copy);
 							}}
 							onClose={() => setSelectedMinionSlot(null)}
 						/>

@@ -193,13 +193,6 @@ export const SettingsModal = (props: Props) => {
 			saveOptions(copy);
 		};
 
-		const setShowSources = (value: boolean) => {
-			const copy = Utils.copy(options);
-			copy.showSources = value;
-			setOptions(copy);
-			saveOptions(copy);
-		};
-
 		const setSinglePage = (value: boolean) => {
 			const copy = Utils.copy(options);
 			copy.singlePage = value;
@@ -225,7 +218,6 @@ export const SettingsModal = (props: Props) => {
 			<Expander title='Heroes - Interactive View'>
 				<Space orientation='vertical' style={{ width: '100%' }}>
 					<Toggle label='Show skills in groups' value={options.showSkillsInGroups} onChange={setShowSkillsInGroups} />
-					<Toggle label='Show feature / ability sources' value={options.showSources} onChange={setShowSources} />
 					<LabelControl
 						label='Ability card width'
 						control={
@@ -604,31 +596,6 @@ export const SettingsModal = (props: Props) => {
 		);
 	};
 
-	const getTacticalMaps = () => {
-		const setGridSize = (value: number) => {
-			const copy = Utils.copy(options);
-			copy.gridSize = value;
-			setOptions(copy);
-			saveOptions(copy);
-		};
-
-		const setPlayerGridSize = (value: number) => {
-			const copy = Utils.copy(options);
-			copy.playerGridSize = value;
-			setOptions(copy);
-			saveOptions(copy);
-		};
-
-		return (
-			<Expander title='Tactical Maps'>
-				<Space orientation='vertical' style={{ width: '100%' }}>
-					<NumberSpin label='Director Map Grid Size' min={5} steps={[ 5 ]} value={options.gridSize} onChange={setGridSize} />
-					<NumberSpin label='Player Map Grid Size' min={5} steps={[ 5 ]} value={options.playerGridSize} onChange={setPlayerGridSize} />
-				</Space>
-			</Expander>
-		);
-	};
-
 	const getHomebrewing = () => {
 		const setShowClipboardOptions = (value: boolean) => {
 			const copy = Utils.copy(options);
@@ -755,7 +722,6 @@ export const SettingsModal = (props: Props) => {
 						{getMonsterBuilder()}
 						{getEncounterRunner()}
 						{getDifficulty()}
-						{getTacticalMaps()}
 						{getHomebrewing()}
 						{getConnections()}
 					</Space>

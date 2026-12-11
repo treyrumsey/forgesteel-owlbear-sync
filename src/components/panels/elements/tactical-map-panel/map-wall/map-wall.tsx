@@ -4,6 +4,7 @@ import { MapWall } from '@/models/tactical-map';
 import { Markdown } from '@/components/controls/markdown/markdown';
 import { Popover } from 'antd';
 import { TacticalMapDisplayType } from '@/enums/tactical-map-display-type';
+import { useGridDrag } from '@/hooks/use-grid-drag';
 
 import './map-wall.scss';
 
@@ -13,11 +14,15 @@ interface Props {
 	selectable: boolean;
 	selected: boolean;
 	style: MapItemStyle;
+	squareSize: number;
+	moveWall: (dx: number, dy: number) => void;
 	selectWall: (wall: MapWall) => void;
 	updateWall: (wall: MapWall) => void;
 }
 
 export const MapWallPanel = (props: Props) => {
+	const drag = useGridDrag(props.selected && props.selectable, props.squareSize, props.moveWall);
+
 	let className = 'map-wall-panel ' + props.display;
 	if (props.selectable) {
 		className += ' selectable';
@@ -26,45 +31,20 @@ export const MapWallPanel = (props: Props) => {
 		className += ' selected';
 	}
 
-	let content = null;
-	let displayAs = props.wall.isOpenable ? 'door' : 'wall';
-	switch (props.display) {
-		case TacticalMapDisplayType.Player:
-			if (props.wall.isConcealed) {
-				displayAs = 'wall';
-			}
-			break;
-	}
-	switch (displayAs) {
-		case 'wall':
-			content = (
-				<div className='wall-content' />
-			);
-			break;
-		case 'door':
-			content = (
-				<svg className='wall-content'>
-					<rect className='outline' x='10%' y='10%' width='80%' height='80%' />
-				</svg>
-			);
-			break;
-	}
-
 	return (
 		<ErrorBoundary>
 			<Popover content={props.wall.notes ? <Markdown text={props.wall.notes} /> : null}>
 				<div
 					className={className}
-					style={props.style}
+					style={{ ...props.style, ...drag.style }}
+					{...drag.handlers}
 					onClick={e => {
 						if (props.selectable) {
 							e.stopPropagation();
 							props.selectWall(props.wall);
 						}
 					}}
-				>
-					{content}
-				</div>
+				/>
 			</Popover>
 		</ErrorBoundary>
 	);

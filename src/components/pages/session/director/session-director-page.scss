@@ -3,9 +3,37 @@
 	display: flex;
 	flex-direction: column;
 
+	.session-director-page-body {
+		flex: 1 1 0;
+		min-height: 0;
+		display: flex;
+
+		// While hosting, chat with the players sits to the right of the content
+		.session-director-page-chat {
+			flex: 0 0 320px;
+			padding: 10px;
+			border-left: 1px solid var(--fs-border);
+			background-color: var(--fs-surface);
+			display: flex;
+			flex-direction: column;
+		}
+
+		// On a narrow screen, it goes underneath instead
+		@media (max-width: 767px) {
+			flex-direction: column;
+
+			.session-director-page-chat {
+				flex: 0 0 40%;
+				border-left: none;
+				border-top: 1px solid var(--fs-border);
+			}
+		}
+	}
+
 	.session-director-page-content {
 		background-color: var(--fs-canvas);
 		flex: 1 1 0;
+		min-width: 0;
 		display: flex;
 		flex-direction: column;
 		overflow: hidden;
@@ -29,7 +57,7 @@
 }
 
 .reward-hero-row {
-	border: 1px solid rgba(5, 5, 5, 0.1);
+	border: 1px solid var(--fs-border-strong);
 	border-radius: 5px;
 	padding: 8px 10px;
 }
@@ -40,11 +68,5 @@
 	.ant-statistic-content {
 		font-size: 24px;
 		line-height: 1.2;
-	}
-}
-
-html[data-theme="dark"] {
-	.reward-hero-row {
-		border-color: rgba(255, 255, 255, 0.2);
 	}
 }
