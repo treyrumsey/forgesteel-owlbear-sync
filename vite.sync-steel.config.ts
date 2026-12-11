@@ -1,9 +1,9 @@
 import { Plugin, UserConfig, defineConfig } from 'vite';
-import { brandIndexHtml, brandManifest } from './src/sync-steel/build/branding';
-import { livePanelFiles, redirectFor } from './src/sync-steel/build/live-panels';
+import { brandIndexHtml, brandManifest } from './src/sync-steel/build/branding.ts';
+import { livePanelFiles, redirectFor } from './src/sync-steel/build/live-panels.ts';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import upstream from './vite.config';
+import upstream from './vite.config.ts';
 
 // Sync Steel's production build: upstream's own vite.config.ts, plus Sync Steel's branding and api address.
 //
