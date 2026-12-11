@@ -2,6 +2,20 @@
 
 Decisions that change or refine the [research report](./forgesteel-owlbear-sync-report.md), newest first. Each says what was decided, why, and what it replaced. Setup and current state are in [SETUP.md](./SETUP.md).
 
+## Upstream merge: Forge Steel 15.2 (11 Dec 2026)
+
+Merged upstream up to `4f1cb97f`: a UI redesign, in-app Help, illustrated maps, encounter objectives, updated dependencies and "connected players".
+
+**Why it was merged by hand:** the daily sync's PR #20 failed lint, because upstream's new `@stylistic/list-style` rule flagged three of our files. Later runs then conflicted at our hook lines, and the conflict issue couldn't be opened because Issues were off. This merge supersedes PR #20.
+
+**Choices:**
+- **Footer order:** Sync Steel's button stays first, then upstream's new Help button.
+- **Route:** `/sync-steel` stays the last route, after upstream's new `/help`.
+- **Connected players is left as upstream has it,** behind its feature flag. It shares the director's session with players over Trystero (peer to peer), not heroes, so it never saves a hero or reaches the api.
+- **Help pages aren't rebranded.** They describe Forge Steel, including where its data lives, which doesn't mention Sync Steel's rooms.
+
+**What the checks covered:** the contract, stamp and live-panel drift tests passed with no change. Upstream changed only the Resources drawer's stylesheet, which the copy imports from upstream. `HeroLogic.getFeatures` is unchanged, so `HeroRestoreLogic.checkFeatures` needed nothing. The branded build keeps `index.js` at about 316 kB, through upstream's new Rolldown setting that `vite.sync-steel.config.ts` inherits.
+
 ## Database copies after play: 3 edit days and 2 weekly (30 Nov 2026)
 
 **Decision** (migration `007-activity.sql`, `server/src/snapshots.ts`): the server copies the whole database after play, instead of every day. It keeps the newest 3 copies, plus one from each of 2 earlier weeks. This replaces 14 daily copies, which were made even when nothing had changed.
