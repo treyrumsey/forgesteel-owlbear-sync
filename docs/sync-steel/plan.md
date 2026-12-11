@@ -246,11 +246,11 @@ How it fits:
   - It has no API or conditions.
   - It's unchanged since 2026‑07‑23.
 - **FS upstream:**
-  - Head `3c6b4ab` (2026‑11‑20), about 4 commits a week.
+  - Head `3c6b4ab` (2026‑11‑20), about 4 commits a week. *(Merged up to `4f1cb97f`, Forge Steel 15.2, on 11 Dec 2026.)*
   - The `DataManager`/reducer seam dates from May 2026.
   - `index.tsx` has changed 4 times since August and the storage factory once since May.
   - "Extensions" (Oct 8) are homebrew content, not plugins.
-  - No bridge features upstream.
+  - No bridge features upstream. *(Since 11 Dec 2026, upstream has its own "connected players": peer-to-peer session sharing and chat over Trystero, behind a feature flag that is off by default. It shares the session, not heroes; see [decisions](./decisions.md#upstream-merge-forge-steel-152-11-dec-2026).)*
   - Andy merged 11 outside PRs since June.
 - **Ricky's bridge:** a one-way Warehouse poller with condition badges. No license. Requires his fork, which is stalled 57 commits behind.
 - **Warehouse (Veritas1000):**

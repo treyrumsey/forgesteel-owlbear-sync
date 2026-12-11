@@ -1,14 +1,19 @@
-import { Alert, Button, Drawer, Flex, Segmented, Space } from 'antd';
+import { Alert, Button, Checkbox, Drawer, Flex, Segmented, Space } from 'antd';
 import { AppFooter, FooterParams } from '@/components/panels/app-footer/app-footer';
 import { PlayCircleOutlined, ReadOutlined } from '@ant-design/icons';
+import { useHeroes, useOptions, useSession } from '@/contexts/data-context';
 import { AdventureLogic } from '@/logic/adventure-logic';
 import { AppHeader } from '@/components/panels/app-header/app-header';
 import { ButtonGroup } from '@/components/controls/button-group/button-group';
 import { Counter } from '@/models/counter';
 import { CounterRunPanel } from '@/components/panels/run/counter-run/counter-run-panel';
+import { DIRECTOR_CHAT_ID } from '@/models/player-chat';
 import { Empty } from '@/components/controls/empty/empty';
 import { Encounter } from '@/models/encounter';
 import { EncounterData } from '@/data/encounter-data';
+import { EncounterDifficultyLogic } from '@/logic/encounter-difficulty-logic';
+import { EncounterLogic } from '@/logic/encounter-logic';
+import { EncounterObjectiveLogic } from '@/logic/encounter-objective-logic';
 import { EncounterRunPanel } from '@/components/panels/run/encounter-run/encounter-run-panel';
 import { ErrorBoundary } from '@/components/controls/error-boundary/error-boundary';
 import { Format } from '@/utils/format';
@@ -22,7 +27,10 @@ import { Negotiation } from '@/models/negotiation';
 import { NegotiationData } from '@/data/negotiation-data';
 import { NegotiationRunPanel } from '@/components/panels/run/negotiation-run/negotiation-run-panel';
 import { NumberSpin } from '@/components/controls/number-spin/number-spin';
+import { OptionsLogic } from '@/logic/options-logic';
 import { PanelMode } from '@/enums/panel-mode';
+import { PlayerChatPanel } from '@/components/panels/player-chat/player-chat-panel';
+import { SessionLogic } from '@/logic/session-logic';
 import { Sourcebook } from '@/models/sourcebook';
 import { SourcebookLogic } from '@/logic/sourcebook-logic';
 import { TacticalMap } from '@/models/tactical-map';
@@ -32,7 +40,8 @@ import { TextInput } from '@/components/controls/text-input/text-input';
 import { Utils } from '@/utils/utils';
 import { useIsSmall } from '@/hooks/use-is-small';
 import { useNavigation } from '@/hooks/use-navigation';
-import { useSession } from '@/contexts/data-context';
+import { usePlayerHostContext } from '@/hooks/use-player-host';
+import { useSecondScreenContext } from '@/hooks/use-second-screen';
 import { useState } from 'react';
 import { useTitle } from '@/hooks/use-title';
 
@@ -41,7 +50,8 @@ import './session-director-page.scss';
 interface Props {
 	sourcebooks: Sourcebook[];
 	params: FooterParams;
-	showPlayerView: () => void;
+	showSharing: () => void;
+	showHosting: () => void;
 	startEncounter: (encounter: Encounter) => Promise<string>;
 	startMontage: (montage: Montage) => Promise<string>;
 	startNegotiation: (negotiation: Negotiation) => Promise<string>;
@@ -72,7 +82,11 @@ const emptyRewards: EncounterRewards = {
 };
 
 export const SessionDirectorPage = (props: Props) => {
+	const playerHost = usePlayerHostContext();
+	const secondScreen = useSecondScreenContext();
 	const isSmall = useIsSmall();
+	const settings = useOptions();
+	const heroes = useHeroes();
 	const navigation = useNavigation();
 	const session = useSession();
 	const [ selectedElementID, setSelectedElementID ] = useState<string | null>(() => {
@@ -84,6 +98,8 @@ export const SessionDirectorPage = (props: Props) => {
 	const [ newCounterValue, setNewCounterValue ] = useState<number>(0);
 	const [ finishingEncounter, setFinishingEncounter ] = useState<Encounter | null>(null);
 	const [ encounterRewards, setEncounterRewards ] = useState<EncounterRewards>(Utils.copy(emptyRewards));
+	// The objective's bonus conditions the Director says were met, which can raise the victories awarded
+	const [ bonusIDs, setBonusIDs ] = useState<string[]>([]);
 	useTitle('Session');
 
 	const getSelector = () => {
@@ -121,6 +137,7 @@ export const SessionDirectorPage = (props: Props) => {
 							sourcebooks={props.sourcebooks}
 							onChange={props.updateEncounter}
 							showTools={tool => props.showEncounterTools(encounter, tool)}
+							onFinish={finish}
 						/>
 					</div>
 				);
@@ -379,17 +396,55 @@ export const SessionDirectorPage = (props: Props) => {
 		}
 	};
 
+	// The victories the encounter is worth by its objective and its difficulty for the heroes who fought it, or none if they lost
+	const getEncounterWorth = (encounter: Encounter, bonuses: string[]) => {
+		const getParty = () => {
+			const party = SessionLogic.getPlayingParty(encounter);
+			if (party) {
+				return party;
+			}
+
+			const encounterOptions = OptionsLogic.forEncounter(settings, encounter);
+			return {
+				count: OptionsLogic.getHeroCount(encounterOptions, heroes),
+				level: OptionsLogic.getHeroLevel(encounterOptions, heroes),
+				victories: OptionsLogic.getHeroVictories(encounterOptions, heroes)
+			};
+		};
+
+		const difficulty = EncounterDifficultyLogic.assess(encounter, props.sourcebooks, getParty()).difficulty;
+		const outcome = EncounterLogic.getEncounterVictory(encounter);
+		return {
+			difficulty: difficulty,
+			outcome: outcome,
+			bonuses: outcome === 'monsters' ? [] : EncounterObjectiveLogic.getBonuses(encounter, difficulty),
+			victories: EncounterObjectiveLogic.getAwardedVictories(encounter, difficulty, outcome, bonuses)
+		};
+	};
+
 	const finish = () => {
 		if (selectedElementID) {
 			const encounter = session.encounters.find(e => e.id === selectedElementID);
 			if (encounter && (encounter.heroes.length > 0)) {
+				const met = getEncounterWorth(encounter, []).bonuses.filter(b => b.met).map(b => b.id);
 				setFinishingEncounter(encounter);
-				setEncounterRewards(Utils.copy(emptyRewards));
+				setBonusIDs(met);
+				setEncounterRewards({ ...Utils.copy(emptyRewards), victories: getEncounterWorth(encounter, met).victories });
 				return;
 			}
 
 			finishSessionElement(selectedElementID);
 		}
+	};
+
+	const setBonus = (id: string, value: boolean) => {
+		if (!finishingEncounter) {
+			return;
+		}
+
+		const ids = value ? [ ...bonusIDs.filter(b => b !== id), id ] : bonusIDs.filter(b => b !== id);
+		setBonusIDs(ids);
+		setEncounterRewards({ ...encounterRewards, victories: getEncounterWorth(finishingEncounter, ids).victories });
 	};
 
 	const finishSessionElement = (id: string) => {
@@ -406,6 +461,7 @@ export const SessionDirectorPage = (props: Props) => {
 	const closeEncounterRewards = () => {
 		setFinishingEncounter(null);
 		setEncounterRewards(Utils.copy(emptyRewards));
+		setBonusIDs([]);
 	};
 
 	const finishEncounter = () => {
@@ -446,6 +502,50 @@ export const SessionDirectorPage = (props: Props) => {
 							<div className='ds-text'>
 								Choose the rewards to grant to each hero in {finishingEncounter.name || 'this encounter'}.
 							</div>
+							{
+								(() => {
+									const worth = getEncounterWorth(finishingEncounter, bonusIDs);
+									const objective = finishingEncounter.objective ? EncounterObjectiveLogic.getObjective(finishingEncounter.objective.objectiveID) : null;
+									const reason = objective ? EncounterObjectiveLogic.getStatus(finishingEncounter).reason : null;
+									if (worth.outcome === 'monsters') {
+										return (
+											<Alert
+												type='warning'
+												showIcon={true}
+												title={objective ? `The heroes failed the objective${reason ? ` (${reason.toLowerCase()})` : ''}, so no victories are awarded by default.` : 'The heroes were defeated, so no victories are awarded by default.'}
+											/>
+										);
+									}
+									return (
+										<>
+											<Alert
+												type='info'
+												showIcon={true}
+												title={`This was ${/^[aeiou]/i.test(worth.difficulty) ? 'an' : 'a'} ${worth.difficulty.toLowerCase()} encounter${objective ? ` (${objective.name})` : ''}, worth ${worth.victories} ${worth.victories === 1 ? 'victory' : 'victories'} for each hero.${worth.outcome === null ? (objective ? ' The objective hasn\'t been met yet.' : ' The fight isn\'t over yet.') : ''}`}
+											/>
+											{
+												worth.bonuses.length > 0 ?
+													<Space orientation='vertical' style={{ width: '100%' }}>
+														<HeaderText>Bonus Victories</HeaderText>
+														<div className='ds-text dimmed-text'>The heroes earn 2 victories if:</div>
+														{
+															worth.bonuses.map(b => (
+																<Checkbox
+																	key={b.id}
+																	checked={bonusIDs.includes(b.id)}
+																	onChange={e => setBonus(b.id, e.target.checked)}
+																>
+																	{b.label}
+																</Checkbox>
+															))
+														}
+													</Space>
+													: null
+											}
+										</>
+									);
+								})()
+							}
 							<Space orientation='vertical' style={{ width: '100%' }}>
 								<HeaderText>Heroes</HeaderText>
 								{
@@ -453,7 +553,7 @@ export const SessionDirectorPage = (props: Props) => {
 										<Flex key={hero.id} align='center' justify='space-between' gap={10} className='reward-hero-row'>
 											<div className='ds-text bold-text'>{hero.name || 'Unnamed Hero'}</div>
 											<div className='ds-text compact-text'>
-												Victories {hero.state.victories}; Wealth {hero.state.wealth}; Renown {hero.state.renown}; Hero Tokens {hero.state.heroTokens}
+												Victories {hero.state.victories}{encounterRewards.victories > 0 ? ` → ${hero.state.victories + encounterRewards.victories}` : ''}; Wealth {hero.state.wealth}; Renown {hero.state.renown}; Hero Tokens {hero.state.heroTokens}
 											</div>
 										</Flex>
 									))
@@ -495,6 +595,9 @@ export const SessionDirectorPage = (props: Props) => {
 		);
 	};
 
+	// While hosting, show how many players are connected
+	const hostingLabel = playerHost.code ? `Hosting (${playerHost.players.length})` : 'Hosting';
+
 	return (
 		<ErrorBoundary>
 			<div className='session-director-page'>
@@ -520,16 +623,35 @@ export const SessionDirectorPage = (props: Props) => {
 								)
 							},
 							{ type: 'danger', label: isSmall ? undefined : 'Finish', disabled: !selectedElementID, onClick: finish },
-							{ type: 'button', label: isSmall ? undefined : 'Player View', icon: <PlayCircleOutlined />, onClick: props.showPlayerView }
+							{ type: 'button', label: isSmall ? undefined : 'Open Second Screen', tooltip: 'Open Second Screen', onClick: secondScreen.openSecondScreen },
+							playerHost.available ? { type: 'button', label: isSmall ? undefined : hostingLabel, tooltip: hostingLabel, onClick: props.showHosting } : null,
+							(secondScreen.open || !!playerHost.code) ? { type: 'button', label: isSmall ? undefined : 'Sharing', tooltip: 'Sharing', onClick: props.showSharing } : null
 						]}
 					/>
 				</AppHeader>
-				<ErrorBoundary>
-					<div className='session-director-page-content'>
-						{getSelector()}
-						{getSelectedContent()}
-					</div>
-				</ErrorBoundary>
+				<div className='session-director-page-body'>
+					<ErrorBoundary>
+						<div className='session-director-page-content'>
+							{getSelector()}
+							{getSelectedContent()}
+						</div>
+					</ErrorBoundary>
+					{
+						playerHost.code ?
+							<ErrorBoundary>
+								<div className='session-director-page-chat'>
+									<HeaderText>Chat</HeaderText>
+									<PlayerChatPanel
+										entries={playerHost.chat}
+										selfID={DIRECTOR_CHAT_ID}
+										recipients={playerHost.chatRecipients}
+										onSend={playerHost.sendChat}
+									/>
+								</div>
+							</ErrorBoundary>
+							: null
+					}
+				</div>
 				<AppFooter
 					page='session'
 					hero={null}

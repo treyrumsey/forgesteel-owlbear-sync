@@ -26,8 +26,17 @@ const summary = (overrides: Partial<HeroSummary> = {}): HeroSummary => ({
 // A token showing the summary, with DST changes on top
 const token = (dst: Record<string, unknown> = {}, syncedRev = 4) => ({
 	[DST_METADATA_KEY]: {
-		type: 'HERO', name: 'Kalla', staminaMaximum: 21, stamina: 21, temporaryStamina: 0, recoveries: 10, surges: 0,
-		heroicResource: 0, heroicResourceName: 'Ferocity', notes: 'Table notes', ...dst
+		type: 'HERO',
+		name: 'Kalla',
+		staminaMaximum: 21,
+		stamina: 21,
+		temporaryStamina: 0,
+		recoveries: 10,
+		surges: 0,
+		heroicResource: 0,
+		heroicResourceName: 'Ferocity',
+		notes: 'Table notes',
+		...dst
 	},
 	[LINK_KEY]: { heroId: 'hero-1', syncedRev: syncedRev, conditions: [] }
 });

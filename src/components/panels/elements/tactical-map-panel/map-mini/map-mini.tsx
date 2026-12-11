@@ -1,5 +1,6 @@
 import { HeroHealthPanel, MonsterHealthPanel } from '@/components/panels/health/health-panel';
 import { HeroInfo, HeroToken, MonsterInfo, MonsterToken } from '@/components/panels/token/token';
+import { CSSProperties } from 'react';
 import { ErrorBoundary } from '@/components/controls/error-boundary/error-boundary';
 import { FactoryLogic } from '@/logic/factory-logic';
 import { Hero } from '@/models/hero';
@@ -10,16 +11,21 @@ import { Markdown } from '@/components/controls/markdown/markdown';
 import { Monster } from '@/models/monster';
 import { Popover } from 'antd';
 import { TacticalMapDisplayType } from '@/enums/tactical-map-display-type';
+import { useGridDrag } from '@/hooks/use-grid-drag';
 
 import './map-mini.scss';
 
 interface Props {
 	mini: MapMini;
 	content: Hero | Monster | null;
+	groupColor?: string;
+	arrivesInRound?: number;
 	display: TacticalMapDisplayType;
 	selectable: boolean;
 	selected: boolean;
 	style: MapItemStyle;
+	squareSize: number;
+	moveMini: (dx: number, dy: number) => void;
 	selectMini: (mini: MapMini) => void;
 	selectHero: (hero: Hero) => void;
 	selectMonster: (monster: Monster) => void;
@@ -27,6 +33,8 @@ interface Props {
 }
 
 export const MapMiniPanel = (props: Props) => {
+	const drag = useGridDrag(props.selected && props.selectable, props.squareSize, props.moveMini);
+
 	const getSize = () => {
 		let size = FactoryLogic.createSize(1, 'M');
 
@@ -95,6 +103,12 @@ export const MapMiniPanel = (props: Props) => {
 			}
 		}
 
+		if (props.arrivesInRound) {
+			content.push(
+				<div key='arrives' className='ds-text'>Reinforcement: arrives in round {props.arrivesInRound}. Players can't see this mini yet.</div>
+			);
+		}
+
 		if (props.mini.notes) {
 			content.push(
 				<Markdown
@@ -133,13 +147,20 @@ export const MapMiniPanel = (props: Props) => {
 	if (props.content && props.content.state.hidden) {
 		className += ' hidden';
 	}
+	if (props.arrivesInRound) {
+		className += ' pending';
+	}
+	if (props.groupColor) {
+		className += ' colored';
+	}
 
 	return (
 		<ErrorBoundary>
 			<Popover content={getInfo()}>
 				<div
 					className={className}
-					style={props.style}
+					style={props.groupColor ? { ...props.style, ...drag.style, '--group-color': props.groupColor } as CSSProperties : { ...props.style, ...drag.style }}
+					{...drag.handlers}
 					onClick={e => {
 						if (props.selectable) {
 							e.stopPropagation();

@@ -126,7 +126,7 @@ const predictWrite = (item: Item) => {
 
 const renderStatus = () => {
 	const ownerOnly = permissions.includes('CHARACTER_OWNER_ONLY');
-	const rows: [string, string][] = [
+	const rows: [ string, string ][] = [
 		[ 'Room', OBR.room.id ],
 		[ 'You', `${me.name} (${me.role}, ${me.id.slice(0, 8)})` ],
 		[ 'Players can update characters', permissions.includes('CHARACTER_UPDATE') ? 'yes' : 'no' ],

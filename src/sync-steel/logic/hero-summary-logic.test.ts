@@ -137,7 +137,11 @@ describe('HeroSummaryLogic.applyTokenPatch', () => {
 		expect(patched.state.recoveriesUsed).toBe(2);
 		expect(patched.state.surges).toBe(2);
 		expect(HeroSummaryLogic.getSummary(patched)).toMatchObject({
-			stamina: 16, staminaTemp: 3, recoveries: 8, surges: 2, resource: { featureId: 'fury-resource', value: 4 }
+			stamina: 16,
+			staminaTemp: 3,
+			recoveries: 8,
+			surges: 2,
+			resource: { featureId: 'fury-resource', value: 4 }
 		});
 		// The original is untouched
 		expect(hero.state.staminaDamage).toBe(0);

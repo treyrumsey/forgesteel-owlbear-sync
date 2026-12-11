@@ -1,13 +1,16 @@
-import { BarsOutlined, CloseOutlined, DownloadOutlined, DragOutlined, FileTextOutlined, InfoCircleOutlined, LinkOutlined, RotateRightOutlined } from '@ant-design/icons';
-import { Button, ColorPicker, Divider, Drawer, Popover, Segmented, Select, Space, Upload } from 'antd';
+import { BarsOutlined, CloseOutlined, DownloadOutlined, DragOutlined, ExpandOutlined, FileTextOutlined, InfoCircleOutlined, LinkOutlined, RotateRightOutlined } from '@ant-design/icons';
+import { Button, ColorPicker, Divider, Drawer, Popover, Segmented, Select, Slider, Space, Upload } from 'antd';
+import { CSSProperties, ReactNode, useLayoutEffect, useRef, useState } from 'react';
 import { HeroToken, MonsterToken } from '@/components/panels/token/token';
-import { MapBoundaries, MapItem, MapMini, MapPosition, MapTile, MapWall, MapZone, TacticalMap } from '@/models/tactical-map';
-import { ReactNode, useState } from 'react';
+import { MapBoundaries, MapFurniture, MapFurnitureKind, MapItem, MapLight, MapMini, MapPosition, MapSticker, MapStickerKind, MapTexture, MapTile, MapWall, MapWallTexture, MapZone, TacticalMap } from '@/models/tactical-map';
+import { furnitureKinds, getFurnitureDefaultColor } from '@/components/panels/elements/tactical-map-panel/map-canvas/map-furniture-art';
+import { getStickerDefaultColor, stickerKinds } from '@/components/panels/elements/tactical-map-panel/map-canvas/map-sticker-art';
 import { Collections } from '@/utils/collections';
 import { ConditionExtractionLogic } from '@/logic/condition-extraction-logic';
 import { DangerButton } from '@/components/controls/danger-button/danger-button';
 import { Empty } from '@/components/controls/empty/empty';
 import { Encounter } from '@/models/encounter';
+import { EncounterLogic } from '@/logic/encounter-logic';
 import { ErrorBoundary } from '@/components/controls/error-boundary/error-boundary';
 import { FactoryLogic } from '@/logic/factory-logic';
 import { Field } from '@/components/controls/field/field';
@@ -16,7 +19,11 @@ import { HeaderText } from '@/components/controls/header-text/header-text';
 import { Hero } from '@/models/hero';
 import { HeroLogic } from '@/logic/hero-logic';
 import { HeroVitalsModal } from '@/components/modals/hero-vitals/hero-vitals-modal';
+import { MapCanvas } from '@/components/panels/elements/tactical-map-panel/map-canvas/map-canvas';
+import { MapFurniturePanel } from '@/components/panels/elements/tactical-map-panel/map-furniture/map-furniture';
+import { MapLightPanel } from '@/components/panels/elements/tactical-map-panel/map-light/map-light';
 import { MapMiniPanel } from '@/components/panels/elements/tactical-map-panel/map-mini/map-mini';
+import { MapStickerPanel } from '@/components/panels/elements/tactical-map-panel/map-sticker/map-sticker';
 import { MapTilePanel } from '@/components/panels/elements/tactical-map-panel/map-tile/map-tile';
 import { MapWallPanel } from '@/components/panels/elements/tactical-map-panel/map-wall/map-wall';
 import { MapWallVertexPanel } from '@/components/panels/elements/tactical-map-panel/map-wall-vertex/map-wall-vertex';
@@ -37,8 +44,11 @@ import { TacticalMapEditMode } from '@/enums/tactical-map-edit-mode';
 import { TacticalMapLogic } from '@/logic/tactical-map-logic';
 import { TextInput } from '@/components/controls/text-input/text-input';
 import { Toggle } from '@/components/controls/toggle/toggle';
+import { UndoButtons } from '@/components/controls/undo-buttons/undo-buttons';
 import { Utils } from '@/utils/utils';
-import { useOptions } from '@/contexts/data-context';
+import { getEncounterGroupColor } from '@/data/encounter-group-colors';
+import { mapLightPresets } from '@/data/map-light-presets';
+import { useUndoHistory } from '@/hooks/use-undo-history';
 
 import './tactical-map-panel.scss';
 
@@ -50,6 +60,10 @@ export interface MapItemStyle {
 	borderRadius: string;
 	backgroundSize: string;
 }
+
+const defaultSquareSize = 50;
+const minSquareSize = 5;
+const maxSquareSize = 150;
 
 interface SelectedMonsterInfo {
 	monster: Monster;
@@ -70,9 +84,18 @@ interface Props {
 }
 
 export const TacticalMapPanel = (props: Props) => {
-	const options = useOptions();
-	const [ map, setMap ] = useState<TacticalMap>(Utils.copy(props.map));
+	const history = useUndoHistory<TacticalMap>(Utils.copy(props.map), value => props.updateMap?.(value), { keyboard: !!props.updateMap });
+	const map = history.value;
+	const updateMap = (value: TacticalMap) => {
+		history.set(value);
+		if (props.updateMap) {
+			props.updateMap(value);
+		}
+	};
 	const [ editMode, setEditMode ] = useState<TacticalMapEditMode>(TacticalMapEditMode.Map);
+	const [ lightPreset, setLightPreset ] = useState<string>('torch');
+	const [ furnitureKind, setFurnitureKind ] = useState<MapFurnitureKind>('table');
+	const [ stickerKind, setStickerKind ] = useState<MapStickerKind>('blood-splatter');
 	const [ editAdding, setEditAdding ] = useState<boolean>(false);
 	const [ selectionStartSquare, setSelectionStartSquare ] = useState<MapPosition | null>(null);
 	const [ selectionEndSquare, setSelectionEndSquare ] = useState<MapPosition | null>(null);
@@ -94,8 +117,54 @@ export const TacticalMapPanel = (props: Props) => {
 	const [ selectedHero, setSelectedHero ] = useState<Hero | null>(null);
 	const [ selectedMonster, setSelectedMonster ] = useState<SelectedMonsterInfo | null>(null);
 
+	const panelRef = useRef<HTMLDivElement>(null);
+	const [ squareSize, setSquareSize ] = useState<number>(defaultSquareSize);
+
 	const zLevel = 0;
-	const size = props.display === 'thumbnail' ? 5 : options.gridSize;
+	const size = props.display === TacticalMapDisplayType.Thumbnail ? 5 : squareSize;
+
+	// Picks the largest square size at which the whole map fits in the space around the panel
+	const zoomToFit = () => {
+		// The panel and its toolbars sit in a wrapper, which sits in the scrolling container
+		const panel = panelRef.current;
+		const wrapper = panel?.parentElement;
+		const container = wrapper?.parentElement;
+		if (!panel || !wrapper || !container) {
+			return;
+		}
+
+		const bounds = TacticalMapLogic.getMapBoundaries(map) || { minX: 0, minY: 0, maxX: 15, maxY: 15 };
+		const widthInSquares = 1 + bounds.maxX - bounds.minX;
+		const heightInSquares = 1 + bounds.maxY - bounds.minY;
+
+		const containerStyle = getComputedStyle(container);
+		const panelStyle = getComputedStyle(panel);
+		let availableWidth = container.clientWidth - parseFloat(containerStyle.paddingLeft) - parseFloat(containerStyle.paddingRight);
+		let availableHeight = container.clientHeight - parseFloat(containerStyle.paddingTop) - parseFloat(containerStyle.paddingBottom);
+		availableHeight -= parseFloat(panelStyle.marginTop) + parseFloat(panelStyle.marginBottom);
+		// The toolbars sit alongside the panel, so they take space away from it
+		Array.from(wrapper.children)
+			.filter(child => child !== panel)
+			.forEach(child => {
+				const style = getComputedStyle(child);
+				availableHeight -= (child as HTMLElement).offsetHeight + parseFloat(style.marginTop) + parseFloat(style.marginBottom);
+			});
+		// Leave room for scrollbars
+		availableWidth -= 2;
+		availableHeight -= 2;
+
+		const fitWidth = availableWidth / widthInSquares;
+		const fitHeight = availableHeight / heightInSquares;
+		const fit = fitHeight > 0 ? Math.min(fitWidth, fitHeight) : fitWidth;
+		setSquareSize(Math.max(minSquareSize, Math.min(maxSquareSize, Math.floor(fit / 5) * 5)));
+	};
+
+	useLayoutEffect(() => {
+		if (props.display !== TacticalMapDisplayType.Thumbnail) {
+			zoomToFit();
+		}
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, []);
 
 	const updateMapItem = (item: MapItem) => {
 		const copy = Utils.copy(map);
@@ -103,19 +172,31 @@ export const TacticalMapPanel = (props: Props) => {
 		if (index !== -1) {
 			copy.items[index] = item;
 		}
-		setMap(copy);
-		if (props.updateMap) {
-			props.updateMap(copy);
+		updateMap(copy);
+	};
+
+	const moveMapItemBy = (id: string, dx: number, dy: number) => {
+		const copy = Utils.copy(map);
+		const item = copy.items.find(i => i.id === id);
+		if (!item) {
+			return;
 		}
+		if (item.type === 'wall') {
+			item.pointA.x += dx;
+			item.pointA.y += dy;
+			item.pointB.x += dx;
+			item.pointB.y += dy;
+		} else if ((item.type === 'tile') || (item.type === 'zone') || (item.type === 'mini') || (item.type === 'light') || (item.type === 'furniture')) {
+			item.position.x += dx;
+			item.position.y += dy;
+		}
+		updateMap(copy);
 	};
 
 	const deleteMapItem = (item: MapItem) => {
 		const copy = Utils.copy(map);
 		copy.items = copy.items.filter(i => i.id !== item.id);
-		setMap(copy);
-		if (props.updateMap) {
-			props.updateMap(copy);
-		}
+		updateMap(copy);
 	};
 
 	// #region Grid squares
@@ -144,10 +225,7 @@ export const TacticalMapPanel = (props: Props) => {
 
 			const copy = Utils.copy(map) as TacticalMap;
 			copy.items.push(tile);
-			setMap(copy);
-			if (props.updateMap) {
-				props.updateMap(copy);
-			}
+			updateMap(copy);
 		};
 
 		const addZone = (points: MapPosition[]) => {
@@ -162,10 +240,7 @@ export const TacticalMapPanel = (props: Props) => {
 
 			const copy = Utils.copy(map) as TacticalMap;
 			copy.items.push(zone);
-			setMap(copy);
-			if (props.updateMap) {
-				props.updateMap(copy);
-			}
+			updateMap(copy);
 		};
 
 		const addMini = (points: MapPosition[]) => {
@@ -200,10 +275,44 @@ export const TacticalMapPanel = (props: Props) => {
 
 			const copy = Utils.copy(map) as TacticalMap;
 			copy.items.push(mini);
-			setMap(copy);
-			if (props.updateMap) {
-				props.updateMap(copy);
+			updateMap(copy);
+		};
+
+		const addFurniture = (points: MapPosition[]) => {
+			const minX = Math.min(...points.map(pt => pt.x));
+			const minY = Math.min(...points.map(pt => pt.y));
+			const maxX = Math.max(...points.map(pt => pt.x));
+			const maxY = Math.max(...points.map(pt => pt.y));
+
+			const furniture = FactoryLogic.createMapFurniture(furnitureKind);
+			furniture.position = { x: minX, y: minY, z: zLevel };
+			// A single click gives the kind's usual size; dragging sets it explicitly
+			if ((maxX > minX) || (maxY > minY)) {
+				furniture.dimensions = { width: maxX - minX + 1, height: maxY - minY + 1, depth: 1 };
 			}
+
+			const copy = Utils.copy(map) as TacticalMap;
+			copy.items.push(furniture);
+			updateMap(copy);
+			setSelectedMapItemID(furniture.id);
+			setEditAdding(false);
+		};
+
+		const addLight = (pos: MapPosition) => {
+			const light = FactoryLogic.createMapLight();
+			light.position = { x: pos.x, y: pos.y, z: zLevel };
+			const preset = mapLightPresets.find(p => p.id === lightPreset);
+			if (preset) {
+				light.radius = preset.radius;
+				light.color = preset.color;
+				light.flicker = preset.flicker;
+			}
+
+			const copy = Utils.copy(map) as TacticalMap;
+			copy.items.push(light);
+			updateMap(copy);
+			setSelectedMapItemID(light.id);
+			setEditAdding(false);
 		};
 
 		const toggleFog = (points: MapPosition[]) => {
@@ -233,10 +342,7 @@ export const TacticalMapPanel = (props: Props) => {
 				}
 			}
 
-			setMap(copy);
-			if (props.updateMap) {
-				props.updateMap(copy);
-			}
+			updateMap(copy);
 		};
 
 		if (selectionStartSquare) {
@@ -248,6 +354,12 @@ export const TacticalMapPanel = (props: Props) => {
 			}
 			if ((editMode === TacticalMapEditMode.Minis) && editAdding) {
 				addMini([ selectionStartSquare, pos ]);
+			}
+			if ((editMode === TacticalMapEditMode.Furniture) && editAdding) {
+				addFurniture([ selectionStartSquare, pos ]);
+			}
+			if ((editMode === TacticalMapEditMode.Lights) && editAdding) {
+				addLight(pos);
 			}
 			if (editMode === TacticalMapEditMode.Fog) {
 				toggleFog([ selectionStartSquare, pos ]);
@@ -298,10 +410,7 @@ export const TacticalMapPanel = (props: Props) => {
 
 			const copy = Utils.copy(map) as TacticalMap;
 			copy.items.push(wall);
-			setMap(copy);
-			if (props.updateMap) {
-				props.updateMap(copy);
-			}
+			updateMap(copy);
 		};
 
 		if (wallStartVertex) {
@@ -367,6 +476,24 @@ export const TacticalMapPanel = (props: Props) => {
 				const hero = props.heroes.find(h => h.id === mini.content!.id);
 				if (hero) {
 					return hero;
+				}
+			}
+		}
+
+		return null;
+	};
+
+	const getMiniGroupInfo = (mini: MapMini) => {
+		if (mini.content && (mini.content.type === 'monster') && props.encounters) {
+			const enc = props.encounters.find(e => e.id === mini.content!.encounterID);
+			if (enc) {
+				const group = enc.groups.find(g => g.slots.some(s => s.monsters.some(m => m.id === mini.content!.id)));
+				if (group) {
+					return {
+						pending: EncounterLogic.isGroupPending(group, enc),
+						arrivesInRound: group.arrivesInRound,
+						color: getEncounterGroupColor(group.color)?.value
+					};
 				}
 			}
 		}
@@ -473,73 +600,67 @@ export const TacticalMapPanel = (props: Props) => {
 		const rotateMap = () => {
 			const copy = Utils.copy(map) as TacticalMap;
 			TacticalMapLogic.rotateMap(copy);
-			setMap(copy);
-			if (props.updateMap) {
-				props.updateMap(copy);
-			}
+			updateMap(copy);
 		};
 
 		const clearMap = () => {
 			const copy = Utils.copy(map) as TacticalMap;
 			copy.items = [];
-			setMap(copy);
-			if (props.updateMap) {
-				props.updateMap(copy);
-			}
+			updateMap(copy);
 		};
 
 		const clearTiles = () => {
 			const copy = Utils.copy(map) as TacticalMap;
 			copy.items = copy.items.filter(i => i.type !== 'tile');
-			setMap(copy);
-			if (props.updateMap) {
-				props.updateMap(copy);
-			}
+			updateMap(copy);
 		};
 
 		const clearWalls = () => {
 			const copy = Utils.copy(map) as TacticalMap;
 			copy.items = copy.items.filter(i => i.type !== 'wall');
-			setMap(copy);
-			if (props.updateMap) {
-				props.updateMap(copy);
-			}
+			updateMap(copy);
 		};
 
 		const clearZones = () => {
 			const copy = Utils.copy(map) as TacticalMap;
 			copy.items = copy.items.filter(i => i.type !== 'zone');
-			setMap(copy);
-			if (props.updateMap) {
-				props.updateMap(copy);
-			}
+			updateMap(copy);
 		};
 
 		const clearMinis = () => {
 			const copy = Utils.copy(map) as TacticalMap;
 			copy.items = copy.items.filter(i => i.type !== 'mini');
-			setMap(copy);
-			if (props.updateMap) {
-				props.updateMap(copy);
-			}
+			updateMap(copy);
+		};
+
+		const clearLights = () => {
+			const copy = Utils.copy(map) as TacticalMap;
+			copy.items = copy.items.filter(i => i.type !== 'light');
+			updateMap(copy);
+		};
+
+		const clearFurniture = () => {
+			const copy = Utils.copy(map) as TacticalMap;
+			copy.items = copy.items.filter(i => i.type !== 'furniture');
+			updateMap(copy);
+		};
+
+		const clearStickers = () => {
+			const copy = Utils.copy(map) as TacticalMap;
+			copy.items = copy.items.filter(i => i.type !== 'sticker');
+			updateMap(copy);
 		};
 
 		const clearFog = () => {
 			const copy = Utils.copy(map) as TacticalMap;
 			copy.items = copy.items.filter(i => i.type !== 'fog');
-			setMap(copy);
-			if (props.updateMap) {
-				props.updateMap(copy);
-			}
+			updateMap(copy);
 		};
 
 		const addSurroundingWalls = () => {
 			const copy = Utils.copy(map) as TacticalMap;
 			TacticalMapLogic.addWalls(copy, true, false);
-			setMap(copy);
-			if (props.updateMap) {
-				props.updateMap(copy);
-			}
+			updateMap(copy);
 		};
 
 		const fillFog = () => {
@@ -558,17 +679,17 @@ export const TacticalMapPanel = (props: Props) => {
 				}
 			}
 
-			setMap(copy);
-			if (props.updateMap) {
-				props.updateMap(copy);
-			}
+			updateMap(copy);
 		};
 
 		const editModes = [
 			{ value: TacticalMapEditMode.Map, label: 'Map' },
 			{ value: TacticalMapEditMode.Tiles, label: 'Tiles' },
 			{ value: TacticalMapEditMode.Walls, label: 'Walls' },
-			{ value: TacticalMapEditMode.Zones, label: 'Overlays' }
+			{ value: TacticalMapEditMode.Zones, label: 'Overlays' },
+			{ value: TacticalMapEditMode.Lights, label: 'Lights' },
+			{ value: TacticalMapEditMode.Furniture, label: 'Furniture' },
+			{ value: TacticalMapEditMode.Stickers, label: 'Stickers' }
 		];
 		if (props.heroes || props.encounters) {
 			editModes.push({ value: TacticalMapEditMode.Minis, label: 'Minis' });
@@ -577,6 +698,8 @@ export const TacticalMapPanel = (props: Props) => {
 
 		return (
 			<div className='tactical-map-toolbar top-toolbar'>
+				<UndoButtons history={history} />
+				<Divider orientation='vertical' />
 				<Segmented
 					name='edit'
 					options={editModes}
@@ -590,7 +713,25 @@ export const TacticalMapPanel = (props: Props) => {
 						: null
 				}
 				{
-					(editMode === TacticalMapEditMode.Tiles) || (editMode === TacticalMapEditMode.Walls) || (editMode === TacticalMapEditMode.Zones) || (editMode === TacticalMapEditMode.Minis) ?
+					editMode === TacticalMapEditMode.Map ?
+						<NumberSpin
+							min={minSquareSize}
+							max={maxSquareSize}
+							steps={[ 5 ]}
+							value={squareSize}
+							onChange={setSquareSize}
+						>
+							<span>Zoom</span>
+						</NumberSpin>
+						: null
+				}
+				{
+					editMode === TacticalMapEditMode.Map ?
+						<Button icon={<ExpandOutlined />} onClick={zoomToFit}>Fit</Button>
+						: null
+				}
+				{
+					(editMode === TacticalMapEditMode.Tiles) || (editMode === TacticalMapEditMode.Walls) || (editMode === TacticalMapEditMode.Zones) || (editMode === TacticalMapEditMode.Minis) || (editMode === TacticalMapEditMode.Lights) || (editMode === TacticalMapEditMode.Furniture) || (editMode === TacticalMapEditMode.Stickers) ?
 						<Segmented
 							options={[
 								{ value: false, label: 'Select' },
@@ -602,7 +743,7 @@ export const TacticalMapPanel = (props: Props) => {
 						: null
 				}
 				{
-					(editMode === TacticalMapEditMode.Tiles) || (editMode === TacticalMapEditMode.Walls) || (editMode === TacticalMapEditMode.Zones) || (editMode === TacticalMapEditMode.Minis) ?
+					(editMode === TacticalMapEditMode.Tiles) || (editMode === TacticalMapEditMode.Walls) || (editMode === TacticalMapEditMode.Zones) || (editMode === TacticalMapEditMode.Minis) || (editMode === TacticalMapEditMode.Lights) || (editMode === TacticalMapEditMode.Furniture) || (editMode === TacticalMapEditMode.Stickers) ?
 						<Divider orientation='vertical' />
 						: null
 				}
@@ -642,6 +783,21 @@ export const TacticalMapPanel = (props: Props) => {
 						: null
 				}
 				{
+					editMode === TacticalMapEditMode.Lights ?
+						<DangerButton disabled={map.items.filter(i => i.type === 'light').length === 0} label='Clear Lights' onConfirm={clearLights} />
+						: null
+				}
+				{
+					editMode === TacticalMapEditMode.Furniture ?
+						<DangerButton disabled={map.items.filter(i => i.type === 'furniture').length === 0} label='Clear Furniture' onConfirm={clearFurniture} />
+						: null
+				}
+				{
+					editMode === TacticalMapEditMode.Stickers ?
+						<DangerButton disabled={map.items.filter(i => i.type === 'sticker').length === 0} label='Clear Stickers' onConfirm={clearStickers} />
+						: null
+				}
+				{
 					editMode === TacticalMapEditMode.Fog ?
 						<DangerButton disabled={map.items.filter(i => i.type === 'fog').length === 0} label='Clear Fog' onConfirm={clearFog} />
 						: null
@@ -659,10 +815,7 @@ export const TacticalMapPanel = (props: Props) => {
 			const setName = (value: string) => {
 				const copy = Utils.copy(map) as TacticalMap;
 				copy.name = value;
-				setMap(copy);
-				if (props.updateMap) {
-					props.updateMap(copy);
-				}
+				updateMap(copy);
 			};
 
 			return (
@@ -678,12 +831,148 @@ export const TacticalMapPanel = (props: Props) => {
 			);
 		}
 
+		if ((editMode === TacticalMapEditMode.Lights) && editAdding) {
+			return (
+				<div className='tactical-map-toolbar bottom-toolbar'>
+					<Select
+						style={{ width: '120px', flexShrink: 0 }}
+						options={mapLightPresets.map(p => ({ value: p.id, label: p.label }))}
+						optionRender={option => <div className='ds-text'>{option.data.label}</div>}
+						value={lightPreset}
+						onChange={setLightPreset}
+					/>
+					<div>
+						Select a square to place this light
+					</div>
+				</div>
+			);
+		}
+
+		if ((editMode === TacticalMapEditMode.Furniture) && editAdding) {
+			return (
+				<div className='tactical-map-toolbar bottom-toolbar'>
+					<Select
+						style={{ width: '150px', flexShrink: 0 }}
+						options={furnitureKinds.map(k => ({ value: k.kind, label: k.label }))}
+						optionRender={option => <div className='ds-text'>{option.data.label}</div>}
+						value={furnitureKind}
+						onChange={setFurnitureKind}
+					/>
+					<div>
+						Click a square to place this item, or drag to set its size
+					</div>
+				</div>
+			);
+		}
+
+		if ((editMode === TacticalMapEditMode.Stickers) && editAdding) {
+			return (
+				<div className='tactical-map-toolbar bottom-toolbar'>
+					<Select
+						style={{ width: '180px', flexShrink: 0 }}
+						options={stickerKinds.map(k => ({ value: k.kind, label: k.label }))}
+						optionRender={option => <div className='ds-text'>{option.data.label}</div>}
+						value={stickerKind}
+						onChange={setStickerKind}
+					/>
+					<div>
+						Click anywhere on the map to place this sticker
+					</div>
+				</div>
+			);
+		}
+
 		const item = map.items.find(i => i.id === selectedMapItemID);
 		if (item) {
 			const move = (dx: number, dy: number) => {
-				const copy = Utils.copy(item) as MapTile | MapZone | MapMini;
+				const copy = Utils.copy(item) as MapTile | MapZone | MapMini | MapLight;
 				copy.position.x += dx;
 				copy.position.y += dy;
+				updateMapItem(copy);
+			};
+
+			const moveFurniture = (dx: number, dy: number) => {
+				const copy = Utils.copy(item) as MapFurniture;
+				copy.position.x += dx;
+				copy.position.y += dy;
+				updateMapItem(copy);
+			};
+
+			const rotateFurniture = () => {
+				const copy = Utils.copy(item) as MapFurniture;
+				copy.rotation = (copy.rotation + 90) % 360;
+				const width = copy.dimensions.width;
+				copy.dimensions.width = copy.dimensions.height;
+				copy.dimensions.height = width;
+				updateMapItem(copy);
+			};
+
+			const setFurnitureWidth = (value: number) => {
+				const copy = Utils.copy(item) as MapFurniture;
+				copy.dimensions.width = value;
+				updateMapItem(copy);
+			};
+
+			const setFurnitureHeight = (value: number) => {
+				const copy = Utils.copy(item) as MapFurniture;
+				copy.dimensions.height = value;
+				updateMapItem(copy);
+			};
+
+			const setFurnitureItemKind = (value: MapFurnitureKind) => {
+				const copy = Utils.copy(item) as MapFurniture;
+				copy.kind = value;
+				copy.color = '';
+				updateMapItem(copy);
+			};
+
+			const setFurnitureColor = (value: string) => {
+				const copy = Utils.copy(item) as MapFurniture;
+				copy.color = value;
+				updateMapItem(copy);
+			};
+
+			const setFurnitureBlocksMovement = (value: boolean) => {
+				const copy = Utils.copy(item) as MapFurniture;
+				copy.blocksMovement = value;
+				updateMapItem(copy);
+			};
+
+			const setFurnitureBlocksLOS = (value: boolean) => {
+				const copy = Utils.copy(item) as MapFurniture;
+				copy.blocksLineOfSight = value;
+				updateMapItem(copy);
+			};
+
+			const moveSticker = (dx: number, dy: number) => {
+				const copy = Utils.copy(item) as MapSticker;
+				copy.position.x += dx * 0.25;
+				copy.position.y += dy * 0.25;
+				updateMapItem(copy);
+			};
+
+			const setStickerRotation = (value: number) => {
+				const copy = Utils.copy(item) as MapSticker;
+				copy.rotation = ((Math.round(value) % 360) + 360) % 360;
+				updateMapItem(copy);
+			};
+
+			const setStickerSize = (value: number) => {
+				const copy = Utils.copy(item) as MapSticker;
+				copy.size = Math.max(0.1, Math.round(value * 100) / 100);
+				updateMapItem(copy);
+			};
+
+			const setStickerItemKind = (value: MapStickerKind) => {
+				const copy = Utils.copy(item) as MapSticker;
+				copy.kind = value;
+				copy.color = '';
+				updateMapItem(copy);
+			};
+
+			const setStickerColor = (value: string) => {
+				const copy = Utils.copy(item) as MapSticker;
+				copy.color = value;
 				updateMapItem(copy);
 			};
 
@@ -714,9 +1003,12 @@ export const TacticalMapPanel = (props: Props) => {
 				updateMapItem(copy);
 			};
 
-			const setContentType = (value: 'color' | 'image' | 'video' | 'link') => {
+			const setContentType = (value: 'texture' | 'color' | 'image' | 'video' | 'link') => {
 				const copy = Utils.copy(item) as MapTile;
 				switch (value) {
+					case 'texture':
+						copy.content = { type: 'texture', texture: 'flagstone' };
+						break;
 					case 'color':
 						copy.content = { type: 'color', color: 'C8C8C8FF' };
 						break;
@@ -729,6 +1021,14 @@ export const TacticalMapPanel = (props: Props) => {
 					case 'link':
 						copy.content = { type: 'link', url: '', isVideo: false };
 						break;
+				}
+				updateMapItem(copy);
+			};
+
+			const setContentTexture = (value: MapTexture) => {
+				const copy = Utils.copy(item) as MapTile;
+				if (copy.content.type === 'texture') {
+					copy.content.texture = value;
 				}
 				updateMapItem(copy);
 			};
@@ -797,9 +1097,16 @@ export const TacticalMapPanel = (props: Props) => {
 				updateMapItem(copy);
 			};
 
-			const setIsOpenable = (value: boolean) => {
+			// The texture also sets what the wall does: doors open, and you can see (and light passes) through windows and bars
+			const setWallTexture = (value: MapWallTexture) => {
 				const copy = Utils.copy(item) as MapWall;
-				copy.isOpenable = value;
+				copy.texture = value;
+				copy.isOpenable = TacticalMapLogic.isDoor(value);
+				if (!copy.isOpenable) {
+					copy.isConcealed = false;
+				}
+				copy.blocksLineOfSight = (value !== 'window') && (value !== 'bars');
+				copy.blocksMovement = true;
 				updateMapItem(copy);
 			};
 
@@ -853,8 +1160,37 @@ export const TacticalMapPanel = (props: Props) => {
 				}
 			};
 
+			const applyLightPreset = (id: string) => {
+				const preset = mapLightPresets.find(p => p.id === id);
+				if (preset) {
+					const copy = Utils.copy(item) as MapLight;
+					copy.radius = preset.radius;
+					copy.color = preset.color;
+					copy.flicker = preset.flicker;
+					updateMapItem(copy);
+				}
+			};
+
+			const setLightRadius = (value: number) => {
+				const copy = Utils.copy(item) as MapLight;
+				copy.radius = value;
+				updateMapItem(copy);
+			};
+
+			const setLightFlicker = (value: number) => {
+				const copy = Utils.copy(item) as MapLight;
+				copy.flicker = value;
+				updateMapItem(copy);
+			};
+
+			const setLightColor = (value: string) => {
+				const copy = Utils.copy(item) as MapLight;
+				copy.color = value;
+				updateMapItem(copy);
+			};
+
 			const setNotes = (value: string) => {
-				const copy = Utils.copy(item) as MapTile | MapWall | MapZone | MapMini;
+				const copy = Utils.copy(item) as MapTile | MapWall | MapZone | MapMini | MapLight;
 				copy.notes = value;
 				updateMapItem(copy);
 			};
@@ -887,6 +1223,7 @@ export const TacticalMapPanel = (props: Props) => {
 								/>
 								<Select
 									options={[
+										{ value: 'texture', label: 'Textured' },
 										{ value: 'color', label: 'Color' },
 										{ value: 'image', label: 'Image' },
 										{ value: 'video', label: 'Animated' },
@@ -896,6 +1233,31 @@ export const TacticalMapPanel = (props: Props) => {
 									value={item.content.type}
 									onChange={setContentType}
 								/>
+								{
+									item.content.type === 'texture' ?
+										<Select
+											style={{ width: '150px', flexShrink: 0 }}
+											options={[
+												{ value: 'brick', label: 'Brickwork' },
+												{ value: 'cave', label: 'Cave floor' },
+												{ value: 'dirt', label: 'Dirt' },
+												{ value: 'flagstone', label: 'Flagstones' },
+												{ value: 'wood', label: 'Floorboards' },
+												{ value: 'grass', label: 'Grass' },
+												{ value: 'lava', label: 'Lava' },
+												{ value: 'metal', label: 'Metal deck' },
+												{ value: 'mud', label: 'Mud' },
+												{ value: 'sand', label: 'Sand' },
+												{ value: 'snow', label: 'Snow and ice' },
+												{ value: 'undergrowth', label: 'Undergrowth' },
+												{ value: 'water', label: 'Water' }
+											]}
+											optionRender={option => <div className='ds-text'>{option.data.label}</div>}
+											value={item.content.texture}
+											onChange={setContentTexture}
+										/>
+										: null
+								}
 								{
 									item.content.type === 'color' ?
 										<ColorPicker
@@ -1003,6 +1365,26 @@ export const TacticalMapPanel = (props: Props) => {
 											<Field label='Length' value={item.pointB.x - item.pointA.x} />
 										</NumberSpin>
 								}
+								<Select
+									style={{ width: '160px', flexShrink: 0 }}
+									options={[
+										{ value: 'bars', label: 'Bars' },
+										{ value: 'brick', label: 'Brickwork' },
+										{ value: 'metal-door', label: 'Door (metal)' },
+										{ value: 'door', label: 'Door (wood)' },
+										{ value: 'earth', label: 'Earth bank' },
+										{ value: 'hedge', label: 'Hedge' },
+										{ value: 'ice', label: 'Ice' },
+										{ value: 'masonry', label: 'Masonry' },
+										{ value: 'metal', label: 'Metal bulkhead' },
+										{ value: 'rock', label: 'Rock' },
+										{ value: 'wood', label: 'Timber' },
+										{ value: 'window', label: 'Window' }
+									]}
+									optionRender={option => <div className='ds-text'>{option.data.label}</div>}
+									value={item.texture}
+									onChange={setWallTexture}
+								/>
 								<Popover
 									content={
 										<>
@@ -1019,13 +1401,8 @@ export const TacticalMapPanel = (props: Props) => {
 												onChange={setBlocksLOS}
 											/>
 											<Toggle
-												label='Openable'
-												value={item.isOpenable}
-												onChange={setIsOpenable}
-											/>
-											<Toggle
-												disabled={!item.isOpenable}
-												label='Concealed'
+												disabled={!TacticalMapLogic.isDoor(item.texture)}
+												label='Concealed door'
 												value={item.isConcealed}
 												onChange={setIsConcealed}
 											/>
@@ -1089,11 +1466,148 @@ export const TacticalMapPanel = (props: Props) => {
 							</>
 							: null
 					}
+					{
+						item.type === 'light' ?
+							<>
+								<Popover content={<Radial onChange={move} />}>
+									<Button>
+										<DragOutlined />
+									</Button>
+								</Popover>
+								<Select
+									style={{ width: '120px', flexShrink: 0 }}
+									placeholder='Preset'
+									options={mapLightPresets.map(p => ({ value: p.id, label: p.label }))}
+									optionRender={option => <div className='ds-text'>{option.data.label}</div>}
+									value={mapLightPresets.find(p => (p.radius === item.radius) && (p.color === item.color.substring(0, 6).toUpperCase()))?.id ?? null}
+									onChange={applyLightPreset}
+								/>
+								<NumberSpin min={1} max={20} value={item.radius} onChange={setLightRadius}>
+									<Field label='Radius' value={item.radius} />
+								</NumberSpin>
+								<ColorPicker
+									style={{ flex: '0 0 auto' }}
+									format='hex'
+									disabledAlpha={true}
+									value={item.color}
+									onChange={c => setLightColor(c.toHex())}
+								/>
+								<Popover
+									content={
+										<div style={{ width: '240px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+											<Toggle label='Flicker' value={!!item.flicker} onChange={on => setLightFlicker(on ? 0.5 : 0)} />
+											<Slider
+												style={{ margin: '0 6px' }}
+												disabled={!item.flicker}
+												min={0.1}
+												max={1}
+												step={0.05}
+												tooltip={{ open: false }}
+												value={item.flicker || 0.1}
+												onChange={setLightFlicker}
+											/>
+											<div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', opacity: item.flicker ? 1 : 0.5 }}>
+												<span>Steady</span>
+												<span>Flickery</span>
+											</div>
+										</div>
+									}
+								>
+									<Button>
+										<BarsOutlined />
+									</Button>
+								</Popover>
+							</>
+							: null
+					}
+					{
+						item.type === 'furniture' ?
+							<>
+								<Popover content={<Radial onChange={moveFurniture} />}>
+									<Button>
+										<DragOutlined />
+									</Button>
+								</Popover>
+								<NumberSpin min={1} value={item.dimensions.width} onChange={setFurnitureWidth}>
+									<Field label='Width' value={item.dimensions.width} />
+								</NumberSpin>
+								<NumberSpin min={1} value={item.dimensions.height} onChange={setFurnitureHeight}>
+									<Field label='Height' value={item.dimensions.height} />
+								</NumberSpin>
+								<Button icon={<RotateRightOutlined />} onClick={rotateFurniture} />
+								<Select
+									style={{ width: '150px', flexShrink: 0 }}
+									options={furnitureKinds.map(k => ({ value: k.kind, label: k.label }))}
+									optionRender={option => <div className='ds-text'>{option.data.label}</div>}
+									value={item.kind}
+									onChange={setFurnitureItemKind}
+								/>
+								<ColorPicker
+									style={{ flex: '0 0 auto' }}
+									format='hex'
+									disabledAlpha={true}
+									value={item.color || getFurnitureDefaultColor(item.kind)}
+									onChange={c => setFurnitureColor(c.toHex())}
+								/>
+								<Popover
+									content={
+										<>
+											<Toggle
+												label='Blocks movement'
+												value={item.blocksMovement}
+												onChange={setFurnitureBlocksMovement}
+											/>
+											<Toggle
+												label='Blocks line-of-sight'
+												value={item.blocksLineOfSight}
+												onChange={setFurnitureBlocksLOS}
+											/>
+										</>
+									}
+								>
+									<Button>
+										<BarsOutlined />
+									</Button>
+								</Popover>
+							</>
+							: null
+					}
+					{
+						item.type === 'sticker' ?
+							<>
+								<Popover content={<Radial onChange={moveSticker} />}>
+									<Button>
+										<DragOutlined />
+									</Button>
+								</Popover>
+								<NumberSpin steps={[ 1, 15 ]} value={item.rotation} onChange={setStickerRotation}>
+									<Field label='Rotation' value={item.rotation + '°'} />
+								</NumberSpin>
+								<NumberSpin steps={[ 0.1, 0.5 ]} min={0.1} value={item.size} onChange={setStickerSize}>
+									<Field label='Size' value={item.size} />
+								</NumberSpin>
+								<Select
+									style={{ width: '180px', flexShrink: 0 }}
+									options={stickerKinds.map(k => ({ value: k.kind, label: k.label }))}
+									optionRender={option => <div className='ds-text'>{option.data.label}</div>}
+									value={item.kind}
+									onChange={setStickerItemKind}
+								/>
+								<ColorPicker
+									style={{ flex: '0 0 auto' }}
+									format='hex'
+									disabledAlpha={true}
+									value={item.color || getStickerDefaultColor(item.kind)}
+									onChange={c => setStickerColor(c.toHex())}
+								/>
+							</>
+							: null
+					}
 					<Popover
 						content={
 							<MarkdownEditor
 								placeholder='Notes'
-								value={(item as MapTile | MapWall | MapZone | MapMini).notes}
+								value={(item as MapTile | MapWall | MapZone | MapMini | MapLight | MapSticker | MapFurniture).notes}
 								onChange={setNotes}
 							/>
 						}
@@ -1192,10 +1706,7 @@ export const TacticalMapPanel = (props: Props) => {
 				encounterMonsters.forEach(m => tokens.push({ type: 'monster', encounterID: m.encounter.id, id: m.monster.id, size: m.monster.size.value }));
 				TacticalMapLogic.scatterCombatants(copy, tokens);
 
-				setMap(copy);
-				if (props.updateMap) {
-					props.updateMap(copy);
-				}
+				updateMap(copy);
 			};
 
 			const tokens = [
@@ -1223,14 +1734,24 @@ export const TacticalMapPanel = (props: Props) => {
 						onClick={() => setSelectedMini({ type: 'hero', encounterID: h.encounter.id, id: h.hero.id })}
 					/>
 				)),
-				...encounterMonsters.map(m => (
-					<MonsterToken
-						key={m.monster.id}
-						monster={m.monster}
-						size={30}
-						onClick={() => setSelectedMini({ type: 'monster', encounterID: m.encounter.id, id: m.monster.id })}
-					/>
-				))
+				...encounterMonsters.map(m => {
+					// Ring the token in its group's colour, to match the minis already on the map
+					const group = m.encounter.groups.find(g => g.slots.some(sl => sl.monsters.some(mon => mon.id === m.monster.id)));
+					const color = getEncounterGroupColor(group?.color)?.value;
+					return (
+						<span
+							key={m.monster.id}
+							className={color ? 'picker-token colored' : 'picker-token'}
+							style={color ? { '--group-color': color } as CSSProperties : undefined}
+						>
+							<MonsterToken
+								monster={m.monster}
+								size={30}
+								onClick={() => setSelectedMini({ type: 'monster', encounterID: m.encounter.id, id: m.monster.id })}
+							/>
+						</span>
+					);
+				})
 			];
 
 			return (
@@ -1277,6 +1798,9 @@ export const TacticalMapPanel = (props: Props) => {
 			case TacticalMapEditMode.Minis:
 				message = editAdding ? 'Click on a square to create a mini token.' : 'Double-click on a hero or monster mini to edit it.';
 				break;
+			case TacticalMapEditMode.Lights:
+				message = editAdding ? 'Click on a square to place a light.' : 'Click on a light to select it.';
+				break;
 			case TacticalMapEditMode.Fog:
 				message = 'Click on a square and drag to create a zone of fog.';
 				break;
@@ -1305,6 +1829,8 @@ export const TacticalMapPanel = (props: Props) => {
 					selected={selectedMapItemID === tile.id}
 					style={getMapItemStyle(tile.position.x, tile.position.y, tile.dimensions.width, tile.dimensions.height, tile.corners, boundaries)}
 					selectTile={tile => setSelectedMapItemID(tile.id)}
+					squareSize={size}
+					moveTile={(dx, dy) => moveMapItemBy(tile.id, dx, dy)}
 					updateTile={updateMapItem}
 				/>
 			));
@@ -1328,6 +1854,8 @@ export const TacticalMapPanel = (props: Props) => {
 						selected={selectedMapItemID === wall.id}
 						style={getMapItemStyle(x, y, width, height, 'wall', boundaries)}
 						selectWall={wall => setSelectedMapItemID(wall.id)}
+						squareSize={size}
+						moveWall={(dx, dy) => moveMapItemBy(wall.id, dx, dy)}
 						updateWall={updateMapItem}
 					/>
 				);
@@ -1346,6 +1874,8 @@ export const TacticalMapPanel = (props: Props) => {
 					selected={selectedMapItemID === zone.id}
 					style={getMapItemStyle(zone.position.x, zone.position.y, zone.dimensions.width, zone.dimensions.height, zone.corners, boundaries)}
 					selectZone={zone => setSelectedMapItemID(zone.id)}
+					squareSize={size}
+					moveZone={(dx, dy) => moveMapItemBy(zone.id, dx, dy)}
 					updateZone={updateMapItem}
 				/>
 			));
@@ -1358,8 +1888,15 @@ export const TacticalMapPanel = (props: Props) => {
 				if (props.display === TacticalMapDisplayType.Player) {
 					// Don't show hidden minis
 					const content = getMiniContent(mini);
-					if (content) {
-						return !content.state.hidden;
+					if (content && content.state.hidden) {
+						return false;
+					}
+				}
+
+				if ((props.display === TacticalMapDisplayType.Player) || (props.display === TacticalMapDisplayType.Thumbnail)) {
+					// Don't show reinforcements that haven't arrived yet
+					if (getMiniGroupInfo(mini)?.pending) {
+						return false;
 					}
 				}
 
@@ -1367,16 +1904,21 @@ export const TacticalMapPanel = (props: Props) => {
 			})
 			.map(mini => {
 				const content = getMiniContent(mini);
+				const groupInfo = getMiniGroupInfo(mini);
 				return (
 					<MapMiniPanel
 						key={content ? JSON.stringify(content) : JSON.stringify(mini)}
 						mini={mini}
 						content={content}
+						groupColor={groupInfo?.color}
+						arrivesInRound={groupInfo?.pending ? groupInfo.arrivesInRound : undefined}
 						display={props.display}
 						selectable={(editMode === TacticalMapEditMode.Minis) && !editAdding}
 						selected={selectedMapItemID === mini.id}
 						style={getMapItemStyle(mini.position.x, mini.position.y, mini.dimensions.width, mini.dimensions.height, 'circle', boundaries)}
 						selectMini={mini => setSelectedMapItemID(mini.id)}
+						squareSize={size}
+						moveMini={(dx, dy) => moveMapItemBy(mini.id, dx, dy)}
 						selectHero={setSelectedHero}
 						selectMonster={monster => {
 							let encounter: Encounter | undefined = undefined;
@@ -1404,6 +1946,104 @@ export const TacticalMapPanel = (props: Props) => {
 					/>
 				);
 			});
+	};
+
+	const getLights = (boundaries: MapBoundaries) => {
+		if ((props.display !== TacticalMapDisplayType.DirectorEdit) || (editMode !== TacticalMapEditMode.Lights)) {
+			return null;
+		}
+
+		return map.items
+			.filter(i => i.type === 'light')
+			.map(light => (
+				<MapLightPanel
+					key={light.id}
+					light={light}
+					display={props.display}
+					selectable={!editAdding}
+					selected={selectedMapItemID === light.id}
+					style={getMapItemStyle(light.position.x, light.position.y, 1, 1, 'square', boundaries)}
+					selectLight={light => setSelectedMapItemID(light.id)}
+					squareSize={size}
+					moveLight={(dx, dy) => moveMapItemBy(light.id, dx, dy)}
+				/>
+			));
+	};
+
+	const getFurniture = (boundaries: MapBoundaries) => {
+		if ((props.display !== TacticalMapDisplayType.DirectorEdit) || (editMode !== TacticalMapEditMode.Furniture)) {
+			return null;
+		}
+
+		return map.items
+			.filter(i => i.type === 'furniture')
+			.map(furniture => (
+				<MapFurniturePanel
+					key={furniture.id}
+					furniture={furniture}
+					display={props.display}
+					selectable={!editAdding}
+					selected={selectedMapItemID === furniture.id}
+					style={getMapItemStyle(furniture.position.x, furniture.position.y, furniture.dimensions.width, furniture.dimensions.height, 'square', boundaries)}
+					selectFurniture={furniture => setSelectedMapItemID(furniture.id)}
+					squareSize={size}
+					moveFurniture={(dx, dy) => moveMapItemBy(furniture.id, dx, dy)}
+				/>
+			));
+	};
+
+	const getStickers = (boundaries: MapBoundaries) => {
+		if ((props.display !== TacticalMapDisplayType.DirectorEdit) || (editMode !== TacticalMapEditMode.Stickers)) {
+			return null;
+		}
+
+		const placeSticker = (clientX: number, clientY: number, target: HTMLElement) => {
+			const rect = target.getBoundingClientRect();
+			const sticker = FactoryLogic.createMapSticker(stickerKind);
+			sticker.position = {
+				x: Math.round((boundaries.minX + ((clientX - rect.left) / size)) * 100) / 100,
+				y: Math.round((boundaries.minY + ((clientY - rect.top) / size)) * 100) / 100,
+				z: zLevel
+			};
+
+			const copy = Utils.copy(map) as TacticalMap;
+			copy.items.push(sticker);
+			updateMap(copy);
+			setEditAdding(false);
+			setSelectedMapItemID(sticker.id);
+		};
+
+		return (
+			<>
+				{
+					map.items
+						.filter(i => i.type === 'sticker')
+						.map(sticker => (
+							<MapStickerPanel
+								key={sticker.id}
+								sticker={sticker}
+								boundaries={boundaries}
+								squareSize={size}
+								selectable={!editAdding}
+								selected={selectedMapItemID === sticker.id}
+								selectSticker={sticker => setSelectedMapItemID(sticker.id)}
+								updateSticker={updateMapItem}
+							/>
+						))
+				}
+				{
+					editAdding ?
+						<div
+							style={{ position: 'absolute', inset: 0, cursor: 'crosshair' }}
+							onClick={e => {
+								e.stopPropagation();
+								placeSticker(e.clientX, e.clientY, e.currentTarget);
+							}}
+						/>
+						: null
+				}
+			</>
+		);
 	};
 
 	const getFog = (boundaries: MapBoundaries) => {
@@ -1435,6 +2075,10 @@ export const TacticalMapPanel = (props: Props) => {
 				break;
 			case TacticalMapEditMode.Minis:
 				showGrid = editAdding && !!selectedMini;
+				break;
+			case TacticalMapEditMode.Lights:
+			case TacticalMapEditMode.Furniture:
+				showGrid = editAdding;
 				break;
 			case TacticalMapEditMode.Fog:
 				showGrid = true;
@@ -1525,23 +2169,30 @@ export const TacticalMapPanel = (props: Props) => {
 
 	return (
 		<ErrorBoundary>
-			{getTopToolbar()}
-			<div
-				id={SheetFormatter.getPageId('tactical-map', map.id)}
-				className={'tactical-map-panel ' + props.display}
-				style={{ width: widthInPixels + 'px', height: heightInPixels + 'px' }}
-			>
-				<div className='grid' onClick={() => setSelectedMapItemID(null)}>
-					{getTiles(boundaries)}
-					{getWalls(boundaries)}
-					{getZones(boundaries)}
-					{getMinis(boundaries)}
-					{getFog(boundaries)}
-					{getGrid(boundaries)}
-					{getWallVertices(boundaries)}
+			<div className={'tactical-map-layout ' + props.display}>
+				{getTopToolbar()}
+				<div
+					ref={panelRef}
+					id={SheetFormatter.getPageId('tactical-map', map.id)}
+					className={'tactical-map-panel ' + props.display}
+					style={{ width: widthInPixels + 'px', height: heightInPixels + 'px' }}
+				>
+					<div className='grid' onClick={() => setSelectedMapItemID(null)}>
+						<MapCanvas map={map} boundaries={boundaries} size={size} display={props.display} />
+						{getTiles(boundaries)}
+						{getWalls(boundaries)}
+						{getZones(boundaries)}
+						{getMinis(boundaries)}
+						{getLights(boundaries)}
+						{getFurniture(boundaries)}
+						{getStickers(boundaries)}
+						{getFog(boundaries)}
+						{getGrid(boundaries)}
+						{getWallVertices(boundaries)}
+					</div>
 				</div>
+				{getBottomToolbar()}
 			</div>
-			{getBottomToolbar()}
 			<Drawer open={!!selectedMonster} onClose={() => setSelectedMonster(null)} closeIcon={null} size={500}>
 				{
 					selectedMonster ?
