@@ -2,6 +2,23 @@
 
 Decisions that change or refine the [research report](./forgesteel-owlbear-sync-report.md), newest first. Each says what was decided, why, and what it replaced. Setup and current state are in [SETUP.md](./SETUP.md).
 
+## Sync Steel's own name and icon inside the app (11 Dec 2026)
+
+**Decision:** the branded build now also rebrands the app itself, not just `index.html` and the manifest. Upstream's `useTitle` hook had been setting every page's title to "Forge Steel - …", so the site looked like the official app in tabs, history and bookmarks.
+
+**Rebranded:**
+- page titles: "Sync Steel - Heroes" and so on;
+- the logo in the header and the About window, the footer's home button, the second screen's header and the cookie notice;
+- the Welcome page's intro, which says that Sync Steel is an unofficial fork;
+- printed sheets ("Made with Sync Steel") and the details of exported PDFs;
+- the shield, which is replaced by our icon everywhere.
+
+**Still Forge Steel:** the credit to Andy Aiken, the license notice, the donation links, the Help pages, "Forge Steel Warehouse" (a real service), and passing mentions in settings, forms and error messages. The About window now says that the credit, suggestions and bug reports are for Forge Steel itself.
+
+**How:** `brandSource` in `src/sync-steel/build/branding.ts` rewrites upstream's source text as `vite.sync-steel.config.ts` builds it, so no upstream file is edited. `npm start` stays unbranded.
+
+**Drift guard:** every rewrite must match, and no file may still use the shield, or the build fails. `branding.test.ts` checks both against upstream's real files in CI, so the daily merge PR fails if upstream changes one of these lines. To fix it, update `SOURCE_REWRITES`.
+
 ## Upstream merge: Forge Steel 15.2 (11 Dec 2026)
 
 Merged upstream up to `4f1cb97f`: a UI redesign, in-app Help, illustrated maps, encounter objectives, updated dependencies and "connected players".
@@ -493,7 +510,7 @@ The icon is original (sync arrows around a hex nut), in `public/sync-steel/`, re
 
 **Drift guard:** every rewrite must match, or the build fails. `branding.test.ts` runs the rewrites against upstream's real `index.html` in CI.
 
-**Not rebranded:** in-app "Forge Steel" text (the logo panel, page titles, the about modal). The license notices stay.
+**Not rebranded at first:** in-app "Forge Steel" text (the logo panel, page titles, the about modal). [Changed on 11 Dec 2026](#sync-steels-own-name-and-icon-inside-the-app-11-dec-2026); the license notices stay.
 
 ### The Sync Steel page: its own route and a footer button
 

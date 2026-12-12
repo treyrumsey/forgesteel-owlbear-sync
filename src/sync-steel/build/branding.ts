@@ -80,3 +80,78 @@ export const brandManifest = (json: string) => {
 	delete manifest.screenshots;
 	return JSON.stringify(manifest);
 };
+
+// The app's own text and icon: upstream's title hook, logo and so on name Forge Steel, so without these
+// every tab would say "Forge Steel - …". vite.sync-steel.config.ts runs brandSource on each file under src/.
+//
+// Only the places where the app introduces itself, or marks what it made, change. Credits, the license
+// notice, the Help pages and "Forge Steel Warehouse" (a real service) keep upstream's name.
+
+interface SourceRewrite {
+	from: string;
+	to: string;
+	// How often `from` appears, if not once
+	count?: number;
+}
+
+// From public/, so the same path works in an import and in a CSS url(). The shield's size: 512 × 512.
+export const BRAND_ICON = '/sync-steel/icon-512.png';
+
+const SHIELD_IMPORT: SourceRewrite = { from: '\'@/assets/shield.png\'', to: `'${BRAND_ICON}'` };
+
+export const SOURCE_REWRITES: Record<string, SourceRewrite[]> = {
+	'src/hooks/use-title.ts': [
+		{ from: 'Forge Steel', to: SYNC_STEEL_BRAND.name, count: 3 }
+	],
+	'src/components/panels/logo/logo-panel.tsx': [
+		SHIELD_IMPORT,
+		{ from: '\'Forge Steel\'', to: `'${SYNC_STEEL_BRAND.name}'` }
+	],
+	'src/components/panels/app-footer/app-footer.tsx': [
+		SHIELD_IMPORT,
+		{ from: '<b>FORGE STEEL</b> uses cookies', to: '<b>SYNC STEEL</b> uses cookies' }
+	],
+	'src/components/pages/session/second-screen/session-second-screen-page.tsx': [
+		{ from: 'subheader=\'Forge Steel\'', to: `subheader='${SYNC_STEEL_BRAND.name}'` }
+	],
+	'src/components/pages/welcome/welcome-page.tsx': [
+		{ from: '<b>FORGE STEEL</b> is an app for', to: '<b>SYNC STEEL</b> is an unofficial fork of <b>FORGE STEEL</b>, an app for' }
+	],
+	// The logo above these lines is Sync Steel's: credit Forge Steel, not the fork, to its author, and
+	// don't send them the fork's bugs
+	'src/components/modals/about/about-modal.tsx': [
+		{ from: 'Designed by <a', to: 'Sync Steel is an unofficial fork of <a href=\'https://forgesteel.net\' target=\'_blank\'>Forge Steel</a>, which is designed by <a' },
+		{ from: 'To suggest a new feature or improvement, or to report a bug, go', to: 'To suggest a new feature or improvement for Forge Steel itself, or to report a bug that also happens there, go' },
+		{ from: 'If you would like to contribute to this project, you', to: 'If you would like to contribute to Forge Steel, you' }
+	],
+	'src/components/panels/classic-sheet/header-image/header-image.tsx': [
+		{ from: 'Made with Forge Steel', to: `Made with ${SYNC_STEEL_BRAND.name}` }
+	],
+	'src/components/panels/classic-sheet/header-image/header-image.scss': [
+		{ from: '\'../../../../assets/shield.png\'', to: `'${BRAND_ICON}'`, count: 2 }
+	],
+	'src/components/pages/fallback/fallback-page.tsx': [
+		SHIELD_IMPORT
+	],
+	// The exported PDFs' details
+	'src/utils/utils.ts': [
+		{ from: 'subject: \'Forge Steel Hero sheet\'', to: `subject: '${SYNC_STEEL_BRAND.name} Hero sheet'` },
+		{ from: 'creator: \'Forge Steel\'', to: `creator: '${SYNC_STEEL_BRAND.name}'` }
+	]
+};
+
+// `path` is relative to the root, with forward slashes. Returns the code unchanged if there's nothing to rebrand.
+export const brandSource = (path: string, code: string) => {
+	const out = (SOURCE_REWRITES[path] ?? []).reduce((text, { from, to, count = 1 }) => {
+		const parts = text.split(from);
+		if (parts.length - 1 !== count) {
+			throw new Error(`Sync Steel branding: expected ${count} of "${from}" in upstream's ${path}, found ${parts.length - 1}`);
+		}
+		return parts.join(to);
+	}, code);
+	// Also catches a new use of the shield in a file that isn't listed
+	if (/assets\/shield\.png/.test(out)) {
+		throw new Error(`Sync Steel branding: ${path} still uses Forge Steel's shield`);
+	}
+	return out;
+};
